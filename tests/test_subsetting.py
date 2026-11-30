@@ -203,6 +203,118 @@ def test_nearest_reassembly_matches_global(grid, parent_ids):
     )
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#54: per-parent-cell PSF resampling returns NaN where the global solve "
+        "gives a finite value; likely the remainder of #50 (PSFResampler NaN "
+        "fix, 2/4 done). strict=True means CI fails if this starts passing -- "
+        "remove the marker then."
+    ),
+)
+def test_psf_reassembly_matches_global_within_tolerance(grid, parent_ids):
+    lon, lat, val = grid
+    global_op = PSFResampler(lon_deg=lon, lat_deg=lat, level=LEVEL, threshold=0.3, verbose=False)
+    global_res = global_op.resample(val, lam=0.0, tol=1e-10, max_iter=300)
+    global_by_id = dict(zip(global_res.cell_ids.tolist(), global_res.cell_data.tolist()))
+
+    checked_any = False
+    for pid in parent_ids:
+        sample_idx, out_ids = subset_for_parent_cell(
+            lon, lat, parent_cell_id=int(pid), level_parent=LEVEL_PARENT, level=LEVEL,
+            margin_rings=1,
+        )
+        if len(sample_idx) == 0:
+            continue
+        try:
+            local_op = PSFResampler(
+                lon_deg=lon[sample_idx], lat_deg=lat[sample_idx], level=LEVEL, out_cell_ids=out_ids,
+                threshold=0.3, verbose=False,
+            )
+        except RuntimeError:
+            # this parent cell's margin-filtered subset didn't pass the
+            # threshold anywhere -- not what this test is checking.
+            continue
+        local_res = local_op.resample(val[sample_idx], lam=0.0, tol=1e-10, max_iter=300)
+
+        for cid, val_local in zip(local_res.cell_ids.tolist(), local_res.cell_data.tolist()):
+            if cid in global_by_id:
+                checked_any = True
+                np.testing.assert_allclose(val_local, global_by_id[cid], rtol=1e-2, atol=1e-2)
+
+    assert checked_any, "no overlapping cells were actually compared -- test config needs adjusting"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Margin-too-small regression: margin_rings=0 measurably degrades boundary
+# cells relative to the margin_rings=1 (correct) reassembly above.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_zero_margin_degrades_boundary_cells(grid, parent_ids):
+    """`margin_rings=0` must disagree with the global run *measurably more*
+    than `margin_rings=1` does. A raw "any mismatch at all" check isn't
+    sufficient on its own here: even the correctly-margined `margin_rings=1`
+    reassembly has a small baseline mismatch rate from
+    `NearestResampler`'s own out_cell_ids gap-filling fallback (see
+    `test_nearest_reassembly_matches_global`), so this test compares the
+    *mismatch rate* between the two margins rather than just checking for
+    the presence of any disagreement, which the baseline alone could already
+    satisfy regardless of whether the margin itself is adequate.
+    """
+    lon, lat, val = grid
+    global_op = NearestResampler(lon_deg=lon, lat_deg=lat, level=LEVEL, verbose=False)
+    global_res = global_op.resample(val)
+    global_by_id = dict(zip(global_res.cell_ids.tolist(), global_res.cell_data.tolist()))
+
+    n_compared_1, n_mismatched_1 = _reassemble_and_compare(
+        lon, lat, val, parent_ids, LEVEL_PARENT, LEVEL, margin_rings=1, global_by_id=global_by_id
+    )
+    n_compared_0, n_mismatched_0 = _reassemble_and_compare(
+        lon, lat, val, parent_ids, LEVEL_PARENT, LEVEL, margin_rings=0, global_by_id=global_by_id
+    )
+
+    assert n_compared_0 > 0 and n_compared_1 > 0, "test config needs adjusting"
+    rate_0 = n_mismatched_0 / n_compared_0
+    rate_1 = n_mismatched_1 / n_compared_1
+
+    assert rate_0 > rate_1, (
+        f"expected margin_rings=0 (mismatch rate {rate_0:.1%}) to measurably disagree "
+        f"with the global result *more* than margin_rings=1 (mismatch rate {rate_1:.1%}) "
+        f"-- if this fails, the NDATA/SPAN/LEVEL_PARENT/LEVEL combination needs adjusting "
+        f"to actually exercise a boundary case (the point of this test, not a coincidental pass)"
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# group_by=True resamplers: input filtering (piece 2) still works; out_cell_ids
+# (piece 1) is either explicitly unsupported or a documented no-op.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_conservative_resampler_rejects_out_cell_ids(grid, parent_ids):
+    lon, lat, val = grid
+    pid = int(parent_ids[0])
+
+    sample_idx, out_ids = subset_for_parent_cell(
+        lon, lat, parent_cell_id=pid, level_parent=LEVEL_PARENT, level=LEVEL, margin_rings=1
+    )
+    assert len(sample_idx) < len(lon)  # actually filtered down to a local subset
+    lon_sub, lat_sub, val_sub = lon[sample_idx], lat[sample_idx], val[sample_idx]
+
+    with pytest.raises(NotImplementedError):
+        ConservativeResampler(lon_deg=lon_sub, lat_deg=lat_sub, level=LEVEL, out_cell_ids=out_ids)
+
+    # without out_cell_ids, it works fine on the filtered subset -- this is
+    # the intended usage for group_by=True resamplers (piece 2 only).
+    op = ConservativeResampler(lon_deg=lon_sub, lat_deg=lat_sub, level=LEVEL, verbose=False)
+    res = op.resample(val_sub)
+    assert res.cell_data.shape[0] == len(res.cell_ids)
+    # Note: because group_by mode has no output-side filtering, cells hit by
+    # margin-buffer samples from a *neighbouring* parent cell can legitimately
+    # appear in res.cell_ids too -- out_ids is not an upper bound on the
+    # result for these resamplers, unlike KNN-mode ones. Not asserted here,
+    # just documented (see the module's user-guide page).
+
+
 def test_groupby_resampler_silently_ignores_out_cell_ids(grid, parent_ids):
     lon, lat, val = grid
     pid = int(parent_ids[0])
@@ -220,7 +332,6 @@ def test_groupby_resampler_silently_ignores_out_cell_ids(grid, parent_ids):
     np.testing.assert_array_equal(
         np.sort(op_with.cell_ids.numpy()), np.sort(op_without.cell_ids.numpy())
     )
-
 
 def test_groupby_fixed_ids_preserve_values_as_well_as_identifiers(grid, parent_ids):
     lon,lat,values=grid
