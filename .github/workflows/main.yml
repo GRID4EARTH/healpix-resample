@@ -10,7 +10,7 @@ on:
 
 # Allow only one concurrent deployment
 concurrency:
-  group: "pages"
+  group: "pages-${{ github.event.pull_request.number || 'main' }}"
   cancel-in-progress: false
 
 jobs:
