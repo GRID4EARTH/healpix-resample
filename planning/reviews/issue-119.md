@@ -1,29 +1,41 @@
-# Proposition pour Issue 119 cellules sans données valides
+# Review plan for #119: cells without enough valid data
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 119](https://github.com/GRID4EARTH/healpix-resample/issues/119) — liée à PR 120.
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/119
 
-**Décision.** Le seuil `min_valid_weight=0.5` modifie les sorties par défaut. Valider ce choix, et le fait qu’un seuil nul masque tout de même les cellules sans poids valide.
+## Context
 
-**Prompt proposé**
+Output cells whose kernel support contains only NaN samples can be returned near zero. Existing PR #120 adds a valid-weight mask; use that implementation rather than duplicating it. Masking unsupported cells and removing NaNs from the fit are complementary changes (#122 / PR #123).
 
-> Traite l’issue 119 dans la PR 120 existante, sans créer une seconde implémentation. Calcule par ligne la fraction de poids valide avec les mêmes opérateurs que le champ de référence. Masque après résolution les cellules sous le seuil approuvé et celles sans poids valide ; exclue-les des compteurs de bornage. Ajoute ou complète les tests : bloc NaN, NaN isolés, ligne entièrement NaN, batch mixte, seuils 0/0.3/0.5/1, float32/64, out_cell_ids et remplissage des cellules demandées. Compare le masque à un calcul dense indépendant. Les entrées entièrement valides doivent conserver leurs résultats. Documente que le masquage seul ne supprime pas le biais dans les cellules conservées ; renvoie à l’issue 122 et à la PR 123.
+## Human decisions
 
-## Cadre d’exécution après validation
+Approve min_valid_weight=0.5 as the proposed default, acknowledging the change in returned cells. With a threshold of zero, cells with no valid weight must still be NaN.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Compute the valid-weight fraction per batch row with the reference-field operators. Mask insufficiently covered cells after the solve and exclude them from clipping counters. Preserve results for fully valid inputs. Document that this mask alone does not eliminate bias in retained cells.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+NaN blocks, isolated NaNs, all-NaN rows, mixed batches, thresholds 0/0.3/0.5/1, float32/64, explicit out_cell_ids and missing-cell filling. Compare the exact mask against an independent dense calculation. Verify the no-NaN path and clipping counters.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Resolve issue #119 through existing PR #120 without a second implementation. Apply the approved valid-weight threshold and always mask cells with zero valid weight. Complete the proposed coverage, batch, dtype, output-cell and clipping-counter tests using a dense mask reference. Preserve fully valid results. Explain that masking alone does not correct retained-cell bias and link the follow-up to #122 and PR #123.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
