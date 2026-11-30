@@ -129,3 +129,21 @@ pixi run -e docs build-docs   # build the documentation locally (docs/_build)
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
+
+## Descriptive API keywords
+
+KNN-based constructors accept `n_neighbors` (`Npt`), `min_weight`
+(`threshold`) and `sigma` (`sigma_m`, metres). PSF `resample` accepts
+`damping` (`lam`). Historical names, positional arguments and defaults
+remain supported. Equal simultaneous values are accepted; conflicting
+values raise `ValueError`. Fixed-neighbour algorithms retain their fixed
+counts. No geodesic metric or deprecation schedule is introduced.
+
+Constructors also accept `grid=healpix_geo.auto.Grid(...)` or its mapping
+configuration, translating a fixed level, nested/ring indexing and sphere
+or WGS84 Earth model. Sphere Grids carry their declared radius; the named
+sphere in healpix-geo need not equal this package's historical 6371000 m
+radius. Specify a Grid with `ellipsoid={"radius": 6371000.0}` to match that
+historical radius exactly. Equivalent explicit geometry is accepted and
+conflicting explicit geometry is rejected. Zuniq and unnamed non-spherical
+ellipsoid configurations are not supported by this convenience interface.

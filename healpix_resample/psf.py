@@ -17,6 +17,8 @@ from typing import Any, Callable, Generic, Optional, Tuple, Dict
 import math
 import numbers
 import warnings
+from healpix_resample._api import constructor_aliases, damping_alias
+
 import numpy as np
 import torch
 
@@ -442,6 +444,7 @@ def _clip_bounds(clip, y, valid) -> Tuple[torch.Tensor, torch.Tensor]:
 
 
 class PSFResampler(KNeighborsResampler, Generic[T_Array]):
+    @constructor_aliases
     def __init__(
         self,
         lon_deg,
@@ -1019,6 +1022,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         return torch.where(d > 0, 1.0 / torch.where(d > 0, d, 1.0), 1.0)
 
     @torch.no_grad()
+    @damping_alias
     def resample(
         self,
         val: T_Array,

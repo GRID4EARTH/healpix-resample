@@ -115,6 +115,8 @@ from __future__ import annotations
 
 from typing import Optional, Union
 
+from healpix_resample._api import constructor_aliases
+
 import numpy as np
 import torch
 from scipy.spatial import Delaunay
@@ -703,6 +705,7 @@ class CloughTocherResampler:
         rather than NaN. Built together with `MT`.
     """
 
+    @constructor_aliases
     def __init__(
         self,
         lon_deg: T_Array,

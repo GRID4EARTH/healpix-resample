@@ -39,3 +39,14 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Added centralized optional aliases n_neighbors/Npt, min_weight/threshold,
+sigma/sigma_m and damping/lam without changing historical signatures or
+defaults. Omission is distinguished from an explicit value using binding
+without applying defaults. Equal simultaneous values are accepted; conflicts
+raise ValueError. Added fixed-level healpix_geo.auto.Grid/mapping support
+for nested/ring and sphere/WGS84, including declared sphere radii.
+Legacy positional calls and nearest KD-tree construction remain covered.
+No deprecations or unimplemented geodesic metric are introduced.
