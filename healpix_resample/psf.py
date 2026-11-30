@@ -16,11 +16,16 @@ from typing import Any, Callable, Generic, Optional, Tuple, Dict
 
 import math
 import numbers
+import warnings
 import numpy as np
 import torch
 
 from healpix_resample.base import ResampleResults, T_Array, estimate_pixel_area
 from healpix_resample.knn import KNeighborsResampler, _safe_normalize, _sigma_level_m, _lonlat_to_xyz
+
+
+class UnderdeterminedPSFWarning(UserWarning):
+    """The undamped, unbounded PSF system has more cells than samples."""
 
 
 def _csr_transpose(A: torch.Tensor) -> torch.Tensor:
@@ -1069,6 +1074,13 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 whose whole support is valid. Rows without any NaN sample
                 are never masked.
 
+        Sparse sampling
+        ---------------
+        With lam=0 and clip=None, more cells than input samples triggers
+        UnderdeterminedPSFWarning. This structural count check does not detect
+        every ill-conditioned system and does not change the solution. Choose
+        damping or physical bounds explicitly for sparse inputs.
+
         Bounded fit
         -----------
         With ``clip``, the fit solves the same weighted least-squares problem
@@ -1173,6 +1185,13 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         ):
             raise ValueError(
                 f"min_valid_weight must be a number in [0, 1], got {min_valid_weight!r}."
+            )
+        if lam == 0 and clip is None and self.K > self.N:
+            warnings.warn(
+                "Potentially underdetermined PSF fit: more output cells than input "
+                "samples with lam=0 and clip=None; use explicit damping or bounds. "
+                "This count check is not a condition-number estimate.",
+                UnderdeterminedPSFWarning, stacklevel=2,
             )
         y = val if isinstance(val, torch.Tensor) else torch.as_tensor(val)
         y = y.to(self.device, dtype=self.dtype)

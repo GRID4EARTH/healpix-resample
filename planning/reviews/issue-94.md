@@ -39,3 +39,11 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Added UnderdeterminedPSFWarning for the precise structural trigger K>N,
+lam=0 and clip=None. Defaults, values and solver operations are unchanged;
+this is not a condition-number or complete rank-deficiency detector. Added
+sparse-input warning, dense controls, analytic constant-field damping and
+requested-bound tests. No automatic damping or clipping is introduced.
