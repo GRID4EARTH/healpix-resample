@@ -1,6 +1,6 @@
 # Review plan for #125: zero-RHS CG residual history
 
-Status: Human review required. Exception already authorized: the #125 fix and tests are prepared in draft PR #126. No merge is authorized.
+Status: Implemented through merged PR #126. Historical plan follows. Exception already authorized: the #125 fix and tests are prepared in draft PR #126. No merge is authorized.
 
 Source: https://github.com/GRID4EARTH/healpix-resample/issues/125
 
@@ -43,3 +43,13 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Completed validation
+
+PR #126 was merged under the user's subsequent authorization. Its CI
+pre-fix run demonstrated 10 failures and 6 passes; the patched run passed
+all 16 cases. The full locked suite reported 414 passed, 12 skipped,
+6 deselected and 2 expected failures. Notebook and documentation checks
+passed. No duplicate solver implementation or production backport is added.
+
+Evidence: https://github.com/GRID4EARTH/healpix-resample/actions/runs/46466307334
