@@ -20,6 +20,8 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          # tests/test_psf_nan_support.py compares with an earlier commit
+          fetch-depth: 0
 
       - name: Install pixi
         uses: prefix-dev/setup-pixi@v0.11.2
@@ -29,6 +31,23 @@ jobs:
           # (pytest + pytest-cov), see [environments] in pixi.toml
           environments: default
           locked: true
+
+      - name: Demonstrate zero-RHS regression on the pre-fix source
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 126
+        shell: bash
+        run: |
+          git fetch --depth=1 origin ec3f713ea6b468fb1356ff3d0864c2babaa89761
+          cp healpix_resample/psf.py /tmp/patched-psf.py
+          trap 'cp /tmp/patched-psf.py healpix_resample/psf.py' EXIT
+          git show ec3f713ea6b468fb1356ff3d0864c2babaa89761:healpix_resample/psf.py > healpix_resample/psf.py
+          set +e
+          pixi run pytest tests/test_psf_zero_rhs.py -q --junitxml=/tmp/zero-rhs-red.xml
+          code=$?
+          set -e
+          test "$code" -eq 1
+          pixi run python -c "import xml.etree.ElementTree as E; cases=list(E.parse('/tmp/zero-rhs-red.xml').iter('testcase')); failed=[c for c in cases if c.find('failure') is not None]; assert len(cases)==16 and failed; assert all(c.find('error') is None for c in cases); print('Pre-fix regression failures:',len(failed),'of',len(cases))"
+          cp /tmp/patched-psf.py healpix_resample/psf.py
+          pixi run pytest tests/test_psf_zero_rhs.py -q
 
       - name: Run tests
         run: pixi run pytest -v --cov=healpix_resample --cov-report=term-missing
