@@ -39,3 +39,13 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Fixed GroupBy access to uninitialized xyz_samples by restricting optional
+fallback geometry to KNN mode. GroupBy continues to ignore out_cell_ids.
+Removed its xfail and added identifier/value equivalence coverage.
+The separate local/global PSF equality test remains an explicit expected
+failure: independent inversions need a scientifically justified margin and
+accuracy contract, not a relaxed assertion. This PR resolves only the
+demonstrated GroupBy defect and does not claim the PSF question is solved.
