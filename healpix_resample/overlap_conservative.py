@@ -47,10 +47,13 @@ beyond the splitting above (a pole-touching piece simply maps to a
 triangle), and the only approximation in the whole computation is
 floating-point rounding.
 
-Earth model: the current implementation is **spherical** (``ellipsoid
+Earth model: the default implementation is **spherical** (``ellipsoid
 ="sphere"``); areas are returned in steradians (multiply by R^2 for m^2).
-The conservation statement is exact for the spherical cell geometry; an
-authalic-ellipsoid variant would only change the lat -> z mapping.
+Optional ``ellipsoid="WGS84"`` uses geodetic-to-authalic latitude for
+source bounds and the matching target cells. Areas remain dimensionless
+steradians on the authalic sphere; multiply by ``area_scale_m2`` for m².
+The spherical default is unchanged. ``authalic_radius`` is in metres;
+``radius`` may override it for the sphere only.
 
 Normalizations (xESMF correspondence)
 -------------------------------------
@@ -81,6 +84,30 @@ __all__ = ["OverlapConservativeResampler"]
 _Z_TRANSITION = 2.0 / 3.0  # |z| boundary between equatorial belt and polar caps
 _JACOBIAN = 3.0 * np.pi / 8.0  # d(x,y) = _JACOBIAN * d(lon, z): plane area -> sphere area / _JACOBIAN... (see _plane_to_sphere_area)
 
+
+
+def _authalic_z(latitude):
+    """Sine of WGS84 authalic latitude from geodetic radians (Snyder q/qp)."""
+    flattening = 1 / 298.257223563
+    eccentricity2 = flattening * (2 - flattening)
+    eccentricity = np.sqrt(eccentricity2)
+    sine = np.sin(latitude)
+    q = (1 - eccentricity2) * (sine / (1 - eccentricity2 * sine*sine)
+         + np.arctanh(eccentricity * sine) / eccentricity)
+    qp = 1 + (1 - eccentricity2) * np.arctanh(eccentricity) / eccentricity
+    return q / qp
+
+
+def _geodetic_latitude(z):
+    """Invert the monotone authalic transformation without a new dependency."""
+    low = np.full_like(z, -np.pi/2)
+    high = np.full_like(z, np.pi/2)
+    for _ in range(55):
+        mid = (low + high) / 2
+        below = _authalic_z(mid) < z
+        low = np.where(below, mid, low)
+        high = np.where(below, high, mid)
+    return (low + high) / 2
 
 def _project(lon, z):
     """HEALPix planar projection of (lon [rad, in [0, 2pi)], z=sin(lat)).
@@ -243,6 +270,13 @@ class OverlapConservativeResampler:
         Weight normalization for intensive fields; see the module
         docstring for the xESMF correspondence.
 
+    ellipsoid : {"sphere", "WGS84"}, default "sphere"
+        Target cell Earth model. WGS84 transforms geodetic latitudes to
+        authalic latitudes before computing all source/target intersections.
+    radius : float or None
+        Sphere radius in metres; defaults to 6371000. Not used with WGS84,
+        whose authalic radius follows its semimajor axis and flattening.
+
     Attributes
     ----------
     cell_ids : numpy.ndarray
@@ -266,9 +300,24 @@ class OverlapConservativeResampler:
     """
 
     def __init__(self, lon_bounds, lat_bounds, level, nest=True,
-                 normalization="destination"):
+                 normalization="destination", *, ellipsoid="sphere", radius=None):
         if normalization not in ("destination", "covered"):
             raise ValueError("normalization must be 'destination' or 'covered'")
+        if ellipsoid not in ("sphere", "WGS84"):
+            raise ValueError("ellipsoid must be 'sphere' or 'WGS84'")
+        self.ellipsoid = ellipsoid
+        if ellipsoid == "WGS84":
+            if radius is not None:
+                raise ValueError("radius applies only to the sphere model")
+            f = 1 / 298.257223563
+            e = np.sqrt(f * (2 - f))
+            qp = 1 + (1-e*e) * np.arctanh(e)/e
+            self.authalic_radius = 6378137.0 * np.sqrt(qp / 2)
+        else:
+            self.authalic_radius = 6371000. if radius is None else float(radius)
+            if not np.isfinite(self.authalic_radius) or self.authalic_radius <= 0:
+                raise ValueError("radius must be finite and positive")
+        self.area_scale_m2 = self.authalic_radius ** 2
         self.level = int(level)
         self.nest = bool(nest)
         self.normalization = normalization
@@ -296,7 +345,9 @@ class OverlapConservativeResampler:
 
         self.nlon = lonb.size - 1
         self.nlat = latb.size - 1
-        self._build(np.radians(lonb), np.sin(np.radians(np.clip(latb, -90, 90))))
+        latitude = np.radians(np.clip(latb, -90, 90))
+        z = _authalic_z(latitude) if self.ellipsoid == "WGS84" else np.sin(latitude)
+        self._build(np.radians(lonb), z)
 
     # ------------------------------------------------------------------ build
     def _build(self, lonb, zb):
@@ -391,11 +442,12 @@ class OverlapConservativeResampler:
         lon_c, z_c = lon_c[nz], z_c[nz]
 
         # --- map candidate centres to HEALPix ids --------------------------
-        lat_c_deg = np.degrees(np.arcsin(z_c))
+        latitude = _geodetic_latitude(z_c) if self.ellipsoid == "WGS84" else np.arcsin(z_c)
+        lat_c_deg = np.degrees(latitude)
         lon_c_deg = np.degrees(np.mod(lon_c, 2 * np.pi))
         hp = healpix_geo.nested if self.nest else healpix_geo.ring
         ids = hp.lonlat_to_healpix(lon_c_deg, lat_c_deg, self.level,
-                                   ellipsoid="sphere")
+                                   ellipsoid=self.ellipsoid)
 
         src = np.asarray(pieces_src)[pair_piece]
         cell_u, inv = np.unique(ids, return_inverse=True)
