@@ -1065,6 +1065,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         max_outer: int = 10,
         jacobi: bool = False,
         min_valid_weight: float = 0.5,
+        return_coverage: bool = False,
     ) -> ResampleResults[T_Array]:
         """Estimate the HEALPix field from unstructured samples.
 
@@ -1109,6 +1110,16 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 that have no valid weight at all, ``1.0`` only keeps cells
                 whose whole support is valid. Rows without any NaN sample
                 are never masked.
+
+        Coverage diagnostics
+        --------------------
+        return_coverage=True returns valid_weight_fraction with the same shape
+        as cell_data: (valid @ M) / (1 @ M), using nonnegative Gaussian weights.
+        Cells with no geometric support have fraction zero. All-NaN rows have
+        zero coverage. Coverage is not a confidence probability or uncertainty;
+        low-coverage cells can still be masked by min_valid_weight. Disabling
+        this option preserves the solve and avoids the additional products.
+        GroupBy reports geometric sample_count separately, including NaNs.
 
         Sparse sampling
         ---------------
@@ -1273,6 +1284,8 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 "This count check is not a condition-number estimate.",
                 UnderdeterminedPSFWarning, stacklevel=2,
             )
+        if not isinstance(return_coverage, bool):
+            raise ValueError("return_coverage must be a boolean")
         y = val if isinstance(val, torch.Tensor) else torch.as_tensor(val)
         y = y.to(self.device, dtype=self.dtype)
         clean_shape=False
@@ -1518,14 +1531,25 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         if self.uncomputable_out_cells is not None and self.uncomputable_out_cells.numel() > 0:
             hval[:, self.uncomputable_out_cells] = float("nan")
 
+        coverage = None
+        if return_coverage:
+            # Reuse the existing reference operator: no neighbour reconstruction.
+            total = _rmatmul(torch.ones((1, self.N), device=self.device, dtype=self.dtype), M_op, M_t)
+            valid_weights = _rmatmul(valid.to(self.dtype), M_op, M_t)
+            coverage = torch.where(total > 0, valid_weights / torch.where(total > 0, total, 1.), 0.)
+
         if val is not None and val.ndim == 1:
             hval = hval[0]
+            if coverage is not None:
+                coverage = coverage[0]
             if n_clipped_low is not None:
                 n_clipped_low, n_clipped_high = n_clipped_low[0], n_clipped_high[0]
 
         cell_ids = self.cell_ids
 
         if not isinstance(val, torch.Tensor):
+            if coverage is not None:
+                coverage = coverage.cpu().numpy()
             hval= hval.cpu().numpy()
             cell_ids = cell_ids.cpu().numpy()
             cg_residual_norms = cg_residual_norms.cpu().numpy()
@@ -1541,5 +1565,6 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             cg_niters=cg_niters,
             n_clipped_low=n_clipped_low,
             n_clipped_high=n_clipped_high,
+            valid_weight_fraction=coverage,
         )
   
