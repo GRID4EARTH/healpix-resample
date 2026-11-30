@@ -145,7 +145,7 @@ def conjugate_gradient(
 
     b_norm = torch.sqrt(torch.sum(_wdot(b, b)))
     if b_norm == 0:
-        return x, {"residual_norms": torch.tensor([0.0], device=b.device, dtype=b.dtype),
+        return x, {"residual_norms": b.new_zeros((1, *rs_old.shape)),
                    "niters": torch.tensor(0, device=b.device)}
 
     residual_norms = [torch.sqrt(rs_old)]
