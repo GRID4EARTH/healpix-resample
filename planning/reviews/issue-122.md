@@ -39,3 +39,14 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Reused existing PR #123 on the merged support-mask base, preserving #125.
+NaN observations have zero data weight per row; reference fields renormalize
+by valid share. Bounded fitting, Jacobi and returned-cell conservation use
+the same mask. Existing dense-equation tests and no-NaN controls are retained.
+The pinned no-NaN reference is fetched explicitly rather than requiring
+full clone history; its source is decoded as UTF-8 on every platform.
+Positive damping and fixed geometry are not equivalent to rebuilding geometry
+without missing observations; coverage-scaled damping is not introduced.

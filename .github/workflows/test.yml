@@ -48,6 +48,9 @@ jobs:
           cp /tmp/patched-psf.py healpix_resample/psf.py
           pixi run pytest tests/test_psf_zero_rhs.py -q
 
+      - name: Fetch the pinned no-NaN comparison source
+        run: git fetch --depth=1 origin 2be7c6270aa8b2345b231b26f5aeabaa71555276
+
       - name: Run tests
         run: pixi run pytest -v --cov=healpix_resample --cov-report=term-missing
 
