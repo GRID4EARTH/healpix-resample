@@ -23,11 +23,14 @@ from healpix_resample.knn import KNeighborsResampler
 class GroupByResampler(KNeighborsResampler, Generic[T_Array]):
     def __init__(self,
                  reduce="mean", # Could be "sum", "prod", "mean", "amax", "amin" as for torch.scatter_reduce
-                 *args, **kwargs):
+                 *args, correction=0, **kwargs):
                      
-        assert reduce in ["sum", "prod", "mean", "amax", "amin"], \
-            'reduce should be in "sum", "prod", "mean", "amax", "amin"'
-            
+        if reduce not in ("sum", "prod", "mean", "amax", "amin", "var", "std"):
+            raise ValueError("Unsupported GroupBy reduction")
+        if isinstance(correction, bool) or not isinstance(correction, (int, float)) or not math.isfinite(correction) or correction < 0:
+            raise ValueError("correction must be finite and nonnegative")
+        self.correction = correction
+
         super().__init__(group_by=True,Npt=1, *args, **kwargs)
         
         self.reduce = reduce
@@ -59,6 +62,9 @@ class GroupByResampler(KNeighborsResampler, Generic[T_Array]):
 
         Args:
             val: (B,N) or (N,) values at lon/lat sample points
+            Variance/std use correction=0 by default and propagate NaNs.
+            Cells with n <= correction return NaN. sample_count counts geometric
+            observations including NaNs, shape (K,), independently of the batch.
             lam: Tikhonov regularization strength (damping) used in CG
             max_iter, tol: CG parameters
             x0: optional initial guess for the *delta* around x_ref, shape (B,K)
@@ -79,23 +85,32 @@ class GroupByResampler(KNeighborsResampler, Generic[T_Array]):
         B=y.shape[0]
         hval = torch.zeros(B, self.K, device=y.device,dtype= self.dtype)
 
-        hval.scatter_reduce_(
-            1,
-            self.hi.unsqueeze(0).expand(B, -1),
-            y,
-            reduce=self.reduce,
-            include_self=False
-        )
-        
+        counts = torch.bincount(self.hi, minlength=self.K)
+        indices = self.hi.unsqueeze(0).expand(B, -1)
+        if self.reduce in ("var", "std"):
+            # Promote before centering to retain small spreads on large fields.
+            work = y.to(torch.float64)
+            mean = torch.zeros((B, self.K), dtype=torch.float64, device=y.device)
+            mean.scatter_reduce_(1, indices, work, reduce="mean", include_self=False)
+            squares = (work - mean.gather(1, indices)).square()
+            variance = torch.zeros_like(mean)
+            variance.scatter_add_(1, indices, squares)
+            denominator = counts.to(torch.float64) - self.correction
+            variance = torch.where(denominator > 0, variance / denominator, torch.nan)
+            hval = (variance.sqrt() if self.reduce == "std" else variance).to(self.dtype)
+        else:
+            hval.scatter_reduce_(1, indices, y, reduce=self.reduce, include_self=False)
+
         cell_ids = self.cell_ids
         
         if not isinstance(val, torch.Tensor):
             hval= hval.cpu().numpy()
             cell_ids = cell_ids.cpu().numpy()
+            counts = counts.cpu().numpy()
         if clean_shape:
             hval = hval[0]
         
-        return ResampleResults(cell_data=hval, cell_ids=cell_ids)
+        return ResampleResults(cell_data=hval, cell_ids=cell_ids, sample_count=counts)
 
 
 class CellPointResampler(GroupByResampler):
