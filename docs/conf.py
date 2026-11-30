@@ -100,7 +100,7 @@ nitpick_ignore_regex = [
     # they were defined directly on the subclass, which doesn't resolve --
     # same underlying pattern as the inherited-methods case above, just for
     # dataclass attributes.
-    (r"py:obj", r"healpix_resample\.CategoricalResampleResults\.(cell_data|cell_ids|cg_residual_norms|cg_niters|n_clipped_low|n_clipped_high)"),
+    (r"py:obj", r"healpix_resample\.CategoricalResampleResults\.(cell_data|cell_ids|cg_residual_norms|cg_niters|n_clipped_low|n_clipped_high|sample_count)"),
     # Same pattern for the members autosummary lists on the HEALPix -> UTM
     # classes (utm.py) and on CloughTocherResampler, which get no page of
     # their own.
