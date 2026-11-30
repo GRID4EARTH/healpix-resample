@@ -39,3 +39,15 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update and remaining scientific work
+
+The current notebooks already use fwhm_to_scale/recommend_npt, a locked
+notebook environment, a frozen-data manifest and REPRODUCING.md. Preserved
+those delivered pieces. Consolidated the duplicated main/noise notebook
+FWHM adapters through psf_geometry.psf_parameters and tested the actual
+notebook function definitions against an independent half-maximum reference
+and a synthetic end-to-end reconstruction. Notebook JSON is read as UTF-8.
+No damping, iteration, Earth-model or library default is changed. Existing
+publication outputs are not claimed as rerun. Full paper tables/figures need
+the documented frozen archives and an approved scientific experiment scope.

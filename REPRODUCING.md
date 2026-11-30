@@ -186,3 +186,21 @@ harmless; every reported effect is orders of magnitude above that level.
   re-acquire from the EOPF STAC, which reproduction never does): you mixed
   a PyPI `pyproj` wheel into the conda environment; keep every geo
   dependency on conda-forge as pinned in `pixi.toml`.
+
+## Recording a new experiment
+
+The main and noise notebooks share `psf_geometry.psf_parameters` for FWHM
+conversion and neighbour counts. Record the actual Earth model, damping,
+iteration limit and tolerance explicitly when rerunning any table or figure;
+those choices are not inferred from old outputs or changed library defaults.
+After a run, record its settings in `parameters.json` and hash the real files:
+
+```bash
+python -m healpix_resample.diagnostics.run_manifest --parameters parameters.json --inputs source.npy --outputs reconstruction.npy --manifest run-provenance.json
+```
+
+The manifest records file hashes, package versions and the Git revision.
+Missing files are errors. This is a provenance record, not proof of execution
+or scientific validation. The command does not update manuscript values or
+rerun experiments. Compare affected tables/figures under approved settings
+before revising the paper; keep previous outputs identified with their own run.
