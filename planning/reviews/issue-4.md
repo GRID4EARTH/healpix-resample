@@ -1,29 +1,41 @@
-# Proposition pour Issue 4 indicateur de couverture
+# Review plan for #4: coverage diagnostics
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 4](https://github.com/GRID4EARTH/healpix-resample/issues/4)
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/4
 
-**Décision préalable indispensable.** Choisir une mesure précise : effectif, somme des poids non normalisés, fraction valide, nombre effectif d’échantillons, ou incertitude issue d’un modèle de bruit. Ces grandeurs ne sont pas interchangeables. Proposition initiale : diagnostics optionnels de couverture, sans score universel 0–1 et sans promesse d’incertitude statistique.
+## Context
 
-**Prompt proposé**
+A confidence factor has been requested without a precise mathematical definition. Counts, raw weight sums, valid-weight fractions, effective sample sizes and noise-model uncertainty are different quantities. Start with optional, clearly defined coverage diagnostics rather than a universal 0–1 confidence score.
 
-> Après approbation de la définition mathématique et des resamplers concernés, ajoute un diagnostic optionnel de couverture par cellule. Réutilise les effectifs de l’issue 63 et les fractions valides de PR 120 lorsque leur définition correspond, sans recomputation du voisinage. Définis les dimensions géométriques et par batch, les unités, le traitement des trous et des NaN, et le champ facultatif de résultat. Si le nombre effectif d’échantillons est choisi, calcule (sum(w))²/sum(w²) et précise les hypothèses sur les poids ; ne l’applique pas sans justification aux poids signés d’un interpolant cubique. Tests sur une observation, poids uniformes et concentrés, doublons, trous et masques différents par bande, avec référence manuelle ou dense. Vérifie que désactiver le diagnostic conserve l’API et les valeurs existantes. N’appelle pas ce diagnostic « probabilité de confiance ».
+## Human decisions
 
-## Cadre d’exécution après validation
+Choose the diagnostic, formula, supported resamplers, units and interpretation before implementation. Approve geometric versus per-batch dimensions, missing-data semantics and the optional result field.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Reuse #63 counts or PR #120 valid fractions only where their definitions match. Avoid rebuilding neighbors. If effective sample size is selected, use (sum(w))²/sum(w²) and state the weight assumptions. Do not apply it to signed cubic interpolation weights without justification.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+Single observation, uniform/concentrated weights, duplicates, holes and band-dependent NaN masks with manual or dense references. Verify that disabling diagnostics preserves existing values and API behavior.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> After the diagnostic definition is approved, add optional per-cell coverage information using existing grouping or valid-weight calculations where appropriate. Specify formula, units, shapes and hole/NaN behavior. Implement the approved analytic-reference cases and unchanged-disabled-path tests. Do not label coverage as a confidence probability or claim statistical uncertainty without an approved noise model.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
