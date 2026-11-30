@@ -39,3 +39,13 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Executed diagnosis
+
+Six deterministic cases passed for equivalent signed/unsigned longitudes
+around 0, 180 and 20 degrees, matching identifiers, triangulations, masks
+and interpolated values. Constant and affine fields in the projection plane
+are reproduced at all three locations. No implementation defect is established
+by these cases, so no clamp or bilinear substitution is introduced. The original
+field, source coordinates and configuration from the report are still needed
+to diagnose the pictured negative values; this PR adds guards, not a claimed fix.
