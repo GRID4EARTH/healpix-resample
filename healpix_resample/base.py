@@ -92,6 +92,9 @@ class ResampleResults(Generic[T_Array]):
         Number of output cells held at the lower bound, per batch row, by a
         bounded fit (``PSFResampler.resample(..., clip=...)``); ``None``
         otherwise.
+    sample_count : numpy.ndarray or torch.Tensor or None
+        Geometric observations per cell, shape (K,), integer; includes NaN
+        values and is shared across batch rows. Currently returned by GroupBy.
     n_clipped_high : numpy.ndarray or torch.Tensor or None
         Number of output cells held at the upper bound, per batch row, by a
         bounded fit (``PSFResampler.resample(..., clip=...)``); ``None``
@@ -104,3 +107,5 @@ class ResampleResults(Generic[T_Array]):
     cg_niters: T_Array | None = None
     n_clipped_low: T_Array | None = None
     n_clipped_high: T_Array | None = None
+
+    sample_count: T_Array | None = None

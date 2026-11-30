@@ -39,3 +39,12 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Implemented var/std with correction=0 by default, a finite nonnegative
+correction option, NaN propagation, and NaN whenever n <= correction.
+Calculations promote before centering. Added trailing sample_count (K,)
+int64 geometric counts, shared by batch rows and including NaN values.
+Existing reductions and positional result fields are preserved. Independent
+NumPy comparisons cover dtype, batches, singletons, NaNs and large offsets.
