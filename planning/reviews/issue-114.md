@@ -1,29 +1,41 @@
-# Proposition pour Issue 114 Clough Tocher au méridien zéro
+# Review plan for #114: Clough-Tocher at the prime meridian
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 114](https://github.com/GRID4EARTH/healpix-resample/issues/114)
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/114
 
-**Décision.** Obtenir un petit extrait reproductible du cas pangeo-fish si le synthétique ne suffit pas. Le signalement ne prouve pas encore une erreur de convention de longitude ; une interpolation cubique peut aussi produire des dépassements.
+## Context
 
-**Prompt proposé**
+Negative values were reported near longitude zero in pangeo-fish. The report does not yet establish a longitude-convention bug; a cubic interpolant can also overshoot. Obtain a small representative data extract if synthetic cases do not reproduce the issue.
 
-> Construis une reproduction minimale du défaut de l’issue 114. Dans tests/test_clough_tocher.py, compare le même nuage et champ avec longitudes exprimées dans [-180,180] et [0,360], puis déplace le patch de part et d’autre de zéro et de l’antiméridien. Vérifie les identifiants, la localisation des triangles, le masque et les valeurs après correspondance des cellules. Ajoute des champs constant et affine dans le plan de projection, ainsi qu’un cas du signalement si disponible. Identifie si le défaut vient des candidats HEALPix, de la projection, de la triangulation ou d’un dépassement cubique attendu. Corrige uniquement la cause reproduite. N’ajoute pas de clamp ni de remplacement bilinéaire global : ils changeraient le contrat d’interpolation. Si aucun défaut du code n’est reproduit, fournis le diagnostic et les données manquantes sans introduire un correctif hypothétique.
+## Human decisions
 
-## Cadre d’exécution après validation
+Approve the representative reproducer and expected interpolation contract before choosing a fix. Do not introduce global clamping or bilinear substitution without a separate behavior decision.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Locate whether the reproduced defect is in candidate cells, projection, triangulation or interpolation. Fix only the demonstrated cause. If no implementation defect is reproduced, report the diagnosis and missing evidence rather than introducing a hypothetical correction.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+Compare identical points represented in [-180,180] and [0,360]. Move a patch across zero and the antimeridian. Match cell identifiers before comparing triangles, masks and values. Test constant and affine fields in the projection plane and a small case from the report when available.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Build a minimal reproducer for #114 in tests/test_clough_tocher.py using the proposed longitude-invariance, patch-location and analytic-field checks. Diagnose candidate generation, projection and triangle selection before editing the interpolant. Correct only a reproduced defect. Do not add clamping or broad bilinear fallback. If the case remains unconfirmed, provide the diagnostic and required data for human review.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
