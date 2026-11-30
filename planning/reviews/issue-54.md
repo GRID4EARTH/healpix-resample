@@ -1,29 +1,41 @@
-# Proposition pour Issue 54 contrats du découpage et de GroupBy
+# Review plan for #54: subsetting and GroupBy contracts
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 54](https://github.com/GRID4EARTH/healpix-resample/issues/54)
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/54
 
-Deux tests restent marqués xfail strict sur main : réassemblage PSF et GroupBy avec out_cell_ids. Le cas bicubique est déjà corrigé. Le test GroupBy actuel attend que out_cell_ids soit ignoré ; ajouter son support est une évolution distincte à coordonner avec 63.
+## Context
 
-**Prompt proposé**
+Two strict xfails remain on main: PSF reassembly and GroupBy with out_cell_ids. The bicubic case was already fixed. The current GroupBy test expects out_cell_ids to be ignored; implementing support is a distinct feature to coordinate with #63.
 
-> Traite séparément les deux échecs restants de l’issue 54. Pour GroupBy, conserve le contrat approuvé : corrige l’accès à xyz_samples non initialisé et teste explicitement l’absence d’effet de out_cell_ids si ce contrat est retenu ; ne transforme pas silencieusement l’argument en filtrage. Pour le PSF par sous-domaines, mesure l’effet de la marge, du support des opérateurs, du seuil et des conditions de bord sur les cellules intérieures et de bord. Un solveur global et des résolutions locales ne sont pas nécessairement équivalents : ne force pas un test d’égalité sans contrat scientifique justifié. Corrige les cellules orphelines ou les NaN indus seulement s’ils sont reproduits, puis écris un test qui vérifie le contrat de précision approuvé sur les cellules réellement couvertes. Retire chaque xfail uniquement lorsque sa cause et son contrat sont résolus. Ne touche pas aux tolérances pour seulement rendre la suite verte.
+## Human decisions
 
-## Cadre d’exécution après validation
+Choose the GroupBy out_cell_ids contract and the accuracy and margin guaranteed for local PSF solves. Global and independent local inversions are not necessarily equivalent.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Address the two failures separately. Fix GroupBy's access to uninitialized xyz_samples under the approved contract. Diagnose PSF margins, operator support, thresholds, orphan cells and boundary conditions. Remove each xfail only after its cause and contract are resolved.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+If the existing GroupBy contract is retained, assert that out_cell_ids has no effect without triggering the attribute error. For PSF, distinguish interior and boundary cells and quantify margin effects. Test the approved accuracy on genuinely covered cells. Do not relax tolerances or assert unjustified global/local equality merely to make the suite pass.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Resolve the two remaining #54 failures separately. Preserve the approved GroupBy output-cell contract while fixing uninitialized state. Investigate PSF support and boundary effects, fix reproduced orphan-cell or spurious-NaN defects, and test the scientifically justified accuracy contract. Remove xfail markers only when resolved. Keep any new out_cell_ids feature coordinated with #63 and separately approved.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
