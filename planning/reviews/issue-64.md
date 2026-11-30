@@ -1,29 +1,41 @@
-# Proposition pour Issue 64 modèle terrestre du remappage conservatif
+# Review plan for #64: Earth model in conservative remapping
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 64](https://github.com/GRID4EARTH/healpix-resample/issues/64)
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/64
 
-**Décision.** Ajouter une option WGS84 avec défaut sphérique inchangé. Le changement du modèle par défaut est hors de cette proposition. Confirmer la convention de latitude authalique utilisée par healpix-geo et les unités des aires exposées.
+## Context
 
-**Prompt proposé**
+OverlapConservativeResampler currently uses spherical geometry while other resamplers commonly use WGS84. Cell identifiers must be interpreted using an explicit, consistent Earth model.
 
-> Ajoute à OverlapConservativeResampler une option explicite de modèle terrestre cohérente avec healpix-geo, en conservant le comportement sphérique par défaut. Remplace la transformation latitude vers sin(latitude) par la transformation authalique appropriée au modèle choisi, ainsi que l’appel de conversion de coordonnées qui impose aujourd’hui sphere. Utilise la même transformation pour la géométrie source et les cellules cibles ; ne change pas seulement le libellé. Définis les aires et normalisations dans les unités approuvées, y compris le rayon authalique si conversion en mètres carrés. Tests : identité d’un champ constant, conservation des intégrales, couverture totale et partielle, hautes latitudes, équateur et franchissement de l’antiméridien. Compare les cellules WGS84 aux conversions healpix-geo et les aires à une référence indépendante. Les sorties sphériques existantes restent inchangées dans leur tolérance actuelle. Documente explicitement le modèle des cell_ids.
+## Human decisions
 
-## Cadre d’exécution après validation
+Approve an optional WGS84 mode while retaining the spherical default. Confirm healpix-geo's authalic latitude convention, exposed area units, normalizations and the authalic radius used for square-metre conversion.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Add an explicit Earth-model option. Apply the appropriate authalic latitude transformation to both source geometry and target cells; replace the conversion that currently forces sphere. Do not merely relabel the coordinates. Preserve existing spherical behavior.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+Constant-field preservation, integral conservation, full/partial coverage, high latitudes, equator and antimeridian crossings. Compare WGS84 cells with healpix-geo conversions and areas against an independent reference. Keep existing spherical results within their current tolerances.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Add the approved optional Earth model to OverlapConservativeResampler, keeping the spherical default. Use a consistent authalic transformation for source and destination geometry and define the approved area units and normalizations. Implement the proposed conservation, coverage, latitude and wraparound tests with independent references. Document the Earth model associated with cell_ids. Treat any change of the default model as a separate migration.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
