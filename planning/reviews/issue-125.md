@@ -1,33 +1,45 @@
-# Proposition pour Issue 125 historique CG à second membre nul
+# Review plan for #125: zero-RHS CG residual history
 
-Statut : plan à valider par les humains. Exception déjà autorisée : le correctif 125 et ses tests sont préparés dans la PR 126 ; aucune fusion n’est autorisée.
+Status: Human review required. Exception already authorized: the #125 fix and tests are prepared in draft PR #126. No merge is authorized.
 
-[Issue 125](https://github.com/GRID4EARTH/healpix-resample/issues/125) — [PR 126 en brouillon](https://github.com/GRID4EARTH/healpix-resample/pull/126) — [Branche préparée](https://github.com/GRID4EARTH/healpix-resample/tree/fix/125-cg-zero-rhs-history)
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/125
 
-**Modification préparée.** Dans `healpix_resample/psf.py`, le retour anticipé de `conjugate_gradient` construit `residual_norms` avec `b.new_zeros((1, *rs_old.shape))`. Cela conserve un résidu par bande et évite l’échec de reshape du solveur borné. L’itéré initial et le nombre d’itérations ne sont pas modifiés.
+## Context
 
-**Tests préparés.** `tests/test_psf_zero_rhs.py` contient 16 cas : float32/float64 ; CG sans batch, avec une et quatre lignes ; solveur borné avec une et quatre bandes, solution sur la borne basse ou à l’intérieur ; contrôle non nul comparé à la solution analytique d’un problème identité contraint. Assertions sur solution, dimensions, zéros, dtype, device et nombre d’itérations selon le chemin testé.
+The bounded PSF solver crashes when a zero right-hand side is solved for several bands: the CG early return produces a single residual entry that cannot be reshaped to the batch size. The focused fix and tests were explicitly authorized and are already prepared in draft PR #126. This plan does not create a second implementation.
 
-**État.** Commit `5821e807633afee621ffcd9f65e4ed91e3f7d737` publié sur la branche et PR 126 créée en brouillon vers main via l’interface GitHub. Syntaxe Python et `git diff --check` réussis. Pytest local est bloqué pendant la collecte par l’import de PyTorch (`DLL load failed while importing _C`) ; aucun succès d’exécution locale n’est revendiqué. La création de PR déclenche les workflows configurés pour les PR vers main. La CI du commit passe : 414 passed, 12 skipped, 6 deselected et 2 xfailed ; les 16 nouveaux cas sont tous exécutés et réussis. Les contrôles notebooks et documentation réussissent également. Le résultat rouge sur le parent reste à établir si ce critère est retenu en réunion. [Exécution des tests](https://github.com/GRID4EARTH/healpix-resample/actions/runs/46395033072).
+## Human decisions
 
-**Prompt proposé**
+Approve the narrow history-shape fix and its regression coverage. Decide separately whether to backport it to production/2026-11-13. No solver-policy changes are included.
 
-> Finalise l’issue 125 sur la branche fix/125-cg-zero-rhs-history. Conserve le correctif limité à la forme de residual_norms dans le retour b_norm == 0 et les 16 cas de tests préparés. Dans un environnement PyTorch fonctionnel, exécute ces tests sur la base puis sur la branche ; constate les échecs de dimensions/crash sur la base sans changer les critères. Exécute ensuite tests/test_psf.py, tests/test_psf_clip.py et tests/test_psf_cg_transposes.py. Crée ou complète la PR en brouillon vers main avec les résultats réels. Propose séparément le report du même correctif sur production/2026-11-13 ; ne l’effectue qu’après décision humaine.
+## Proposed changes
 
-## Cadre d’exécution après validation
+In healpix_resample/psf.py, construct residual_norms in the b_norm == 0 early return with b.new_zeros((1, *rs_old.shape)). Preserve the existing initial iterate and zero iteration count. The 16 parametrized tests are in tests/test_psf_zero_rhs.py.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed tests and acceptance criteria
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Direct CG: unbatched, one-row and four-row zero inputs, float32/float64. Check the zero solution, history shape, dtype, device and zero iterations. Bounded identity problem: one/four bands, with the zero solution either at the lower bound or inside the box. Nonzero four-band control: compare against the analytic box-constrained identity solution. Run the existing PSF, clipping and CG-transpose tests. Establish which cases fail on the parent commit before claiming a demonstrated red/green regression.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Existing validation evidence
 
-## Décision de revue
+The code commit 5821e807633afee621ffcd9f65e4ed91e3f7d737 passed CI: all 16 new cases passed; the main suite reported 414 passed, 12 skipped, 6 deselected and 2 xfailed. Notebook and documentation checks also passed. Local pytest collection was blocked by a PyTorch DLL import error. The parent-commit red run has not been executed. These results refer to that code commit, not automatically to every later documentation commit. [CI run](https://github.com/GRID4EARTH/healpix-resample/actions/runs/46395033072).
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Finalize issue #125 on fix/125-cg-zero-rhs-history through the existing draft PR #126. Keep the fix limited to the zero-RHS history shape and retain the 16 prepared cases. In a working PyTorch environment, run the regression tests on the parent and patched commits and record the actual failures and successes. Run tests/test_psf.py, tests/test_psf_clip.py and tests/test_psf_cg_transposes.py. Update the PR with the actual results. Propose the production backport separately and perform it only after explicit human approval.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
