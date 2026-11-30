@@ -790,7 +790,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     topv, topi = torch.topk(dots, k=min(Npt_fallback, self.N), largest=False)
 
                     add_rows.append(topi.to(torch.long))
-                    add_cols.append(torch.tensor(bad_k[kb:kb+1], dtype=torch.long))
+                    add_cols.append(bad_k[kb:kb+1].clone().to(device=self.device, dtype=torch.long))
                     add_vals.append(torch.ones([1], dtype=self.dtype,device=self.device))
                     # this fallback column's raw weight is that single sample's
                     # own area (consistent units with area-weighted norm_col
@@ -824,86 +824,43 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 norm_col = norm_col.clone()
                 norm_col[bad_k] = torch.stack(fallback_area)
 
-            # do the same for the transpose
-            # weak/empty rows in MT (per input sample) -- again compared
-            # against the area-independent raw weight sum (norm_row and
-            # norm_row_raw only differ by each sample's own area factor,
-            # which cancels out of MT itself, but not out of a raw threshold
-            # comparison). This is a *sample*-side concern (affects
-            # invert()), unrelated to which output cells resample() can
-            # compute -- so it's gated by the same fill_missing_out_cells
-            # flag (same expensive-fallback tradeoff) but doesn't feed
-            # uncomputable_out_cells.
-            bad_k = torch.nonzero(norm_row_raw <= self.threshold).reshape(-1)
-
-            # With K = 0 (no requested cell has support, see out_cell_ids in
-            # KNeighborsResampler) there is no cell to link a sample to.
-            if bad_k.numel() > 0 and self.fill_missing_out_cells and self.K > 0:
-
-                # Require geometry buffers (unit vectors)
-                if (not hasattr(self, "xyz_samples")) or (not hasattr(self, "xyz_cells")):
-                    raise RuntimeError(
-                        "Fallback for missing out_cell_ids columns requires "
-                        "self.xyz_samples (N,3) and self.xyz_cells (K,3)."
-                    )
-
-                # We'll REPLACE these columns: remove their current entries first
-                I = MT_coo.indices()
-                V = MT_coo.values()
-                rows0 = I[0]
-                cols0 = I[1]
-
-                bad_set = set(int(x) for x in bad_k.detach().cpu().numpy().astype(np.int64))
-                keep_mask = torch.ones_like(cols0, dtype=torch.bool)
-                for kb in bad_set:
-                    keep_mask &= (cols0 != int(kb))
-
-                base_rows = rows0[keep_mask]
-                base_cols = cols0[keep_mask]
-                base_vals = V[keep_mask]
-
-                # Fallback parameters (bilinear spirit)
-                Npt_fallback = 1          # like bilinear
-                eps = 1e-6
-                sigma = float(self.sigma_m) if hasattr(self, "sigma_m") else 1.0
-
-                add_rows, add_cols, add_vals = [], [], []
-                
-                # For each bad column, pick the closest source sample
-                for kb in range(len(bad_k)):
-                    kb = int(kb)
-                    # cosine similarity between all samples and the cell center
-                    # (N,) = (N,3) @ (3,)
-                    u = self.xyz_samples[bad_k[kb]]      # (3)
-                    v = self.xyz_cells            # (K,3)
-
-                    dots = torch.sum((u - v)*(u - v), dim=1)    # (N,)
-
-
-                    # take top-Npt_fallback closest (largest dot = smallest angular distance)
-                    topv, topi = torch.topk(dots, k=min(Npt_fallback, self.K), largest=False)
-                    
-                    add_rows.append(topi.to(torch.long))
-                    add_cols.append(torch.tensor(bad_k[kb:kb+1], dtype=torch.long))
-                    add_vals.append(torch.ones([1], dtype=self.dtype,device=self.device))
-
-                add_rows = torch.cat(add_rows, dim=0)
-                add_cols = torch.cat(add_cols, dim=0)
-                add_vals = torch.cat(add_vals, dim=0)
-                
-                # rebuild M and coalesce
-                new_rows = torch.cat([base_rows, add_rows], dim=0)
-                new_cols = torch.cat([base_cols, add_cols], dim=0)
-                new_vals = torch.cat([base_vals, add_vals], dim=0)
-                
+            if self.fill_missing_out_cells and self.K > 0:
+                # Repair both directions from ONE raw link matrix. Updating
+                # M and MT independently destroys weighted adjointness and
+                # can make bounded CG diverge in mixed-mask batches.
+                links = M_coo.indices()
+                rows, cols = links[0], links[1]
+                raw = M_coo.values() * norm_col[cols]
+                row_weight = torch.bincount(rows, weights=raw, minlength=self.N).to(self.dtype)
+                weak = (row_weight <= self.threshold * self.area) & (self.area > 0)
+                weak_rows = torch.nonzero(weak).reshape(-1)
+                if weak_rows.numel():
+                    keep = ~weak[rows]
+                    rows, cols, raw = rows[keep], cols[keep], raw[keep]
+                    targets = []
+                    for sample in weak_rows:
+                        distance = ((self.xyz_cells - self.xyz_samples[sample]) ** 2).sum(dim=1)
+                        targets.append(torch.argmin(distance))
+                    rows = torch.cat([rows, weak_rows])
+                    cols = torch.cat([cols, torch.stack(targets)])
+                    raw = torch.cat([raw, self.area[weak_rows]])
+                shared = torch.sparse_coo_tensor(
+                    torch.stack([rows, cols]), raw, size=(self.N, self.K),
+                    dtype=self.dtype, device=self.device,
+                ).coalesce()
+                rows, cols = shared.indices()
+                raw = shared.values()
+                norm_col = torch.bincount(cols, weights=raw, minlength=self.K).to(self.dtype)
+                norm_row = torch.bincount(rows, weights=raw, minlength=self.N).to(self.dtype)
+                M_coo = torch.sparse_coo_tensor(
+                    torch.stack([rows, cols]), _safe_normalize(raw, norm_col[cols]),
+                    size=(self.N, self.K), dtype=self.dtype, device=self.device,
+                ).coalesce()
                 MT_coo = torch.sparse_coo_tensor(
-                    torch.stack([new_rows, new_cols], dim=0),
-                    new_vals,
-                    size=(self.K, self.N),
-                    device=self.device,
-                    dtype=self.dtype,
-                ).coalesce() 
-                
+                    torch.stack([cols, rows]), _safe_normalize(raw, norm_row[rows]),
+                    size=(self.K, self.N), dtype=self.dtype, device=self.device,
+                ).coalesce()
+
         # Dx: the raw (pre-normalization) per-cell weight columns of M were
         # divided by -- i.e. the weighted inner product <.,.>_Dx that MT is
         # the adjoint of M for (MT = Dx @ M.T @ Dy^-1). Needed by resample()
@@ -1114,7 +1071,8 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         Coverage diagnostics
         --------------------
         return_coverage=True returns valid_weight_fraction with the same shape
-        as cell_data: (valid @ M) / (1 @ M), using nonnegative Gaussian weights.
+        as cell_data: (valid @ M) / (1 @ M), using nonnegative reference weights
+        (Gaussian links plus nearest-sample links when filling is requested).
         Cells with no geometric support have fraction zero. All-NaN rows have
         zero coverage. Coverage is not a confidence probability or uncertainty;
         low-coverage cells can still be masked by min_valid_weight. Disabling

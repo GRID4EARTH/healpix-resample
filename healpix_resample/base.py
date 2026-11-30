@@ -93,7 +93,7 @@ class ResampleResults(Generic[T_Array]):
         bounded fit (``PSFResampler.resample(..., clip=...)``); ``None``
         otherwise.
     valid_weight_fraction : numpy.ndarray or torch.Tensor or None
-        Optional PSF valid Gaussian-weight fraction, same shape as cell_data.
+        Optional PSF valid operator-weight fraction, same shape as cell_data.
         Zero denotes no geometric support or no valid observations. This is
         coverage, not a confidence probability or statistical uncertainty.
     sample_count : numpy.ndarray or torch.Tensor or None
