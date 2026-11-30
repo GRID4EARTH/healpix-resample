@@ -67,6 +67,22 @@ jobs:
           pixi run python -c "import xml.etree.ElementTree as E; cases=list(E.parse('/tmp/masked-red.xml').iter('testcase')); assert len(cases)==4; assert all(c.find('failure') is not None and c.find('error') is None for c in cases); print('Pre-fix dense-equation regression: 4 failed as expected')"
           cp /tmp/masked-psf.py healpix_resample/psf.py
 
+      - name: Demonstrate the filled-operator adjoint regression
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 131
+        shell: bash
+        run: |
+          git fetch --depth=1 origin 379ab72b5547aa36be17340034014829026a95f1
+          cp healpix_resample/psf.py /tmp/paired-psf.py
+          trap 'cp /tmp/paired-psf.py healpix_resample/psf.py' EXIT
+          git show 379ab72b5547aa36be17340034014829026a95f1:healpix_resample/psf.py > healpix_resample/psf.py
+          set +e
+          pixi run pytest tests/test_psf_mask_combinations.py -k filled_operator_preserves_weighted_adjointness -q --junitxml=/tmp/paired-red.xml
+          code=$?
+          set -e
+          test "$code" -eq 1
+          pixi run python -c "import xml.etree.ElementTree as E; cases=list(E.parse('/tmp/paired-red.xml').iter('testcase')); assert len(cases)==1 and cases[0].find('failure') is not None and cases[0].find('error') is None; print('Pre-fix filled-operator adjoint regression failed as expected')"
+          cp /tmp/paired-psf.py healpix_resample/psf.py
+
       - name: Run tests
         run: pixi run pytest -v --cov=healpix_resample --cov-report=term-missing
 
