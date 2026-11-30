@@ -50,7 +50,7 @@ PAPER_NOTEBOOK = "test-resample-paper.ipynb"
 
 
 def _code_cells(nb_path: Path) -> list[str]:
-    nb = json.loads(nb_path.read_text())
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
     return [
         "".join(c["source"]) for c in nb.get("cells", []) if c.get("cell_type") == "code"
     ]

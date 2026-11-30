@@ -24,6 +24,8 @@ from __future__ import annotations
 from typing import Optional
 
 import healpix_geo
+from healpix_resample._api import constructor_aliases
+
 import numpy as np
 import torch
 from scipy.spatial import cKDTree
@@ -87,6 +89,7 @@ class NearestResampler(KNeighborsResampler):
     All other parameters are forwarded to ``KNeighborsResampler``.
     """
 
+    @constructor_aliases
     def __init__(self, *args, Npt: int = 9, max_distance_m: Optional[float] = None,
                  search: str = "knn", **kwargs):
         if max_distance_m is not None and not max_distance_m > 0:
