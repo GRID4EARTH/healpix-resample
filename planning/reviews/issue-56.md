@@ -1,29 +1,41 @@
-# Proposition pour Issue 56 cohérence des expériences scientifiques
+# Review plan for #56: reproducible scientific experiments
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 56](https://github.com/GRID4EARTH/healpix-resample/issues/56)
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/56
 
-**Décisions.** Fixer les conventions sigma/FWHM, le modèle terrestre, les amortissements et les critères d’arrêt des expériences. Obtenir les données et le texte de l’article dans leur version actuelle. Les résultats publiés ne doivent pas être remplacés sans recalcul.
+## Context
 
-**Prompt proposé**
+The checklist reports inconsistencies between the paper, PSF settings and notebooks. Reconcile it against current sources rather than repeating resolved work. Obtain the current paper and required data. Published numbers must not be replaced without rerunning affected experiments.
 
-> Réconcilie la checklist de l’issue 56 avec les notebooks et l’article actuels ; ne réimplémente pas les points déjà résolus. Après approbation des paramètres scientifiques, centralise les conversions FWHM/sigma du noyau exp(-2*d²/sigma_m²), les valeurs lam, les itérations et le modèle terrestre. Fais produire tableaux et figures par une seule chaîne explicite. Corrige le backend xarray seulement après vérification de son nom dans l’environnement verrouillé. Tests : largeur à mi-hauteur du noyau, paramètres effectivement transmis aux resamplers, exécution des cellules de préparation sans cache préalable et petit parcours synthétique reproductible. Ajoute un manifeste des données, versions et paramètres ; marque clairement les expériences exigeant des accès externes. Recalcule les tableaux/figures affectés dans l’environnement approuvé, puis produis les écarts et les corrections du texte. Ne conserve pas d’anciens chiffres comme s’ils provenaient de la nouvelle chaîne. Ne modifie pas les valeurs par défaut de la bibliothèque pour aligner artificiellement l’article.
+## Human decisions
 
-## Cadre d’exécution après validation
+Approve sigma/FWHM conventions, Earth model, damping and stopping criteria, data sources and the experiments to rerun. Do not alter library defaults just to align the article.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Centralize conversions for exp(-2*d²/sigma_m²) and experiment parameters. Use one explicit pipeline for tables and figures. Verify the xarray backend name in the locked environment before changing it. Add a data/version/parameter manifest and identify external-access requirements.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+Check the kernel's half-maximum width and actual parameters passed to resamplers. Execute setup cells from a clean cache and a small reproducible synthetic end-to-end run. Rerun affected tables/figures in the approved environment and report differences before revising the paper.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Reconcile #56 with the current notebooks and article. After human approval of scientific choices, centralize PSF conversions and experiment settings and make tables and figures reproducible through one pipeline. Verify the backend in the locked environment and add the proposed kernel, parameter and clean-setup checks. Record data identifiers and versions, rerun affected experiments and report changes before updating text. Do not present old results as outputs of the new pipeline or change library defaults for editorial convenience.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
