@@ -39,3 +39,12 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Added optional WGS84 authalic geometry with the spherical default unchanged.
+Source bounds and target identification use the same Earth model. Areas
+remain authalic steradians; area_scale_m2 converts them to square metres,
+using authalic_radius=6371007.180918474 m for WGS84. Independent PROJ
+equal-area and HEALPix projection references verify the mapping and areas;
+global/partial conservation, constants, equator, poles and wraparound are tested.
