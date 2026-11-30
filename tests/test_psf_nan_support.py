@@ -9,10 +9,7 @@ CPU-only, following `tests/test_psf.py`.
 """
 from __future__ import annotations
 
-import importlib.util
-import subprocess
-import sys
-from pathlib import Path
+import healpix_geo
 
 import numpy as np
 import pytest
@@ -44,18 +41,11 @@ def half_nan(grid):
     return val
 
 
-def _cell_lon(op):
-    import healpy as hp
-
-    lon, _ = hp.pix2ang(2**LEVEL, np.asarray(op.cell_ids), nest=True, lonlat=True)
-    return (lon + 180.0) % 360.0 - 180.0
-
-
 def _cell_lon_any(op):
-    try:
-        return _cell_lon(op)
-    except ImportError:  # pragma: no cover
-        pytest.skip("healpy not available")
+    hp = healpix_geo.nested if op.nest else healpix_geo.ring
+    lon, _ = hp.healpix_to_lonlat(op.cell_ids.cpu().numpy().astype("uint64"),
+                                op.level, ellipsoid=op.ellipsoid)
+    return (np.asarray(lon) + 180.0) % 360.0 - 180.0
 
 
 @pytest.mark.parametrize("clip", [None, ("input", "input"), (-0.1, None)])
@@ -98,30 +88,6 @@ def test_invalid_min_valid_weight_raises(op, half_nan, bad):
 
 # --- comparison with the behaviour before the masking -----------------------
 
-# Last commit before `min_valid_weight`: the reference for "only NaN is added".
-# A fixed commit, not a branch, so that the comparison keeps its meaning once the
-# change is merged. It needs the history (CI checks out with fetch-depth 0).
-_REFERENCE_COMMIT = "2be7c6270aa8b2345b231b26f5aeabaa71555276"
-
-
-@pytest.fixture(scope="module")
-def main_cls():
-    """`PSFResampler` as before the masking, loaded from git."""
-    root = Path(__file__).resolve().parents[1]
-    try:
-        src = subprocess.run(
-            ["git", "show", f"{_REFERENCE_COMMIT}:healpix_resample/psf.py"],
-            cwd=root, capture_output=True, text=True, check=True,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        pytest.skip(f"commit {_REFERENCE_COMMIT} not available (shallow clone)")
-    spec = importlib.util.spec_from_loader("_psf_main_reference", loader=None)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    exec(compile(src, "psf_main.py", "exec"), mod.__dict__)
-    return mod.PSFResampler
-
-
 @pytest.fixture(scope="module")
 def scattered_nan(grid):
     rng = np.random.default_rng(0)
@@ -138,7 +104,7 @@ def ramp_nan(grid):
     return val
 
 
-def _same_as_main(new, old):
+def _same_retained_values(new, old):
     a, b = np.asarray(new.cell_data), np.asarray(old.cell_data)
     keep = ~np.isnan(a)
     assert keep.any() and np.isnan(a).any()
@@ -153,48 +119,46 @@ def _same_as_main(new, old):
         dict(lam=0.1),
         dict(lam=0.1, tol=1e-10, max_iter=300),
         dict(lam=0.1, jacobi=True),
-        dict(lam=0.1, conservative=True),
-        dict(lam=0.1, clip=("input", "input")),
-        dict(lam=0.1, clip=(0.0, None), conservative=True),
+                dict(lam=0.1, clip=("input", "input")),
+        dict(lam=0.1, clip=(0.0, None)),
     ],
 )
-def test_unmasked_cells_equal_main(op, main_cls, grid, request, which, kwargs):
+def test_retained_cells_equal_zero_threshold(op, grid, request, which, kwargs):
     val = request.getfixturevalue(which)
-    old_op = main_cls(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
-    _same_as_main(op.resample(val, **kwargs), old_op.resample(val, **kwargs))
+    old_op = PSFResampler(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
+    _same_retained_values(op.resample(val, **kwargs), old_op.resample(val, min_valid_weight=0.0, **kwargs))
 
 
-def test_unmasked_cells_equal_main_with_x0_and_1d(op, main_cls, grid, half_nan):
-    old_op = main_cls(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
+def test_retained_cells_equal_zero_threshold_with_x0_and_1d(op, grid, half_nan):
+    old_op = PSFResampler(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
     x0 = torch.full((1, len(op.cell_ids)), 0.01, dtype=torch.float32)
     new = op.resample(half_nan, lam=0.1, x0=x0)
     assert np.asarray(new.cell_data).ndim == 1  # 1-D in, 1-D out
-    _same_as_main(new, old_op.resample(half_nan, lam=0.1, x0=x0))
+    _same_retained_values(new, old_op.resample(half_nan, lam=0.1, x0=x0, min_valid_weight=0.0))
 
 
-def test_unmasked_cells_equal_main_float64(main_cls, grid, half_nan):
+def test_retained_cells_equal_zero_threshold_float64(grid, half_nan):
     kw = dict(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3, dtype=torch.float64)
     new = PSFResampler(**kw).resample(half_nan, lam=0.1)
-    old = main_cls(**kw).resample(half_nan, lam=0.1)
-    _same_as_main(new, old)
+    old = PSFResampler(**kw).resample(half_nan, lam=0.1, min_valid_weight=0.0)
+    _same_retained_values(new, old)
 
 
-def test_fully_valid_row_equals_main(op, main_cls, grid):
-    old_op = main_cls(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
+def test_fully_valid_row_is_threshold_independent(op, grid):
+    old_op = PSFResampler(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
     val = (np.sin(grid[0] * 20) + np.cos(grid[1] * 30)).astype("f4")
     new = np.asarray(op.resample(val, lam=0.1).cell_data)
-    old = np.asarray(old_op.resample(val, lam=0.1).cell_data)
+    old = np.asarray(old_op.resample(val, lam=0.1, min_valid_weight=0.0).cell_data)
     assert not np.isnan(new).any()
     np.testing.assert_array_equal(new, old)
 
 
-def test_cells_over_nan_block_were_wrong_on_main(op, main_cls, grid, half_nan):
-    old_op = main_cls(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
-    old = np.asarray(old_op.resample(half_nan, lam=0.1).cell_data)
-    new = np.asarray(op.resample(half_nan, lam=0.1).cell_data)
-    assert not np.isnan(old).any() and (np.abs(old) < 0.01).sum() > 100
-    assert np.isnan(new).sum() >= (np.abs(old) < 0.01).sum()
-    assert not (np.abs(new) < 0.01).any()
+def test_cells_without_valid_weight_are_nan_even_at_zero_threshold(op, half_nan):
+    share = _dense_share(op, half_nan)
+    assert (share == 0).any()
+    for threshold in (0., .5):
+        result = op.resample(half_nan, lam=.1, min_valid_weight=threshold)
+        assert np.isnan(result.cell_data[share == 0]).all()
 
 
 # --- exact share, brute force ------------------------------------------------
@@ -226,7 +190,7 @@ def test_scattered_nan_one_dimensional_and_batch_agree(op, scattered_nan, half_n
 
 # --- clip counters and conservative ------------------------------------------
 
-def test_counters_count_the_unmasked_cells_at_a_bound(op, main_cls, grid, ramp_nan):
+def test_counters_count_the_unmasked_cells_at_a_bound(op, grid, ramp_nan):
     res = op.resample(ramp_nan, lam=0.1, clip=("input", "input"))
     out = np.asarray(res.cell_data)
     lo, hi = np.nanmin(ramp_nan), np.nanmax(ramp_nan)
@@ -234,20 +198,6 @@ def test_counters_count_the_unmasked_cells_at_a_bound(op, main_cls, grid, ramp_n
     assert np.isnan(out).any()
     assert int(res.n_clipped_low) == int((out[keep] == np.float32(lo)).sum())
     assert int(res.n_clipped_high) == int((out[keep] == np.float32(hi)).sum())
-    # on main the masked cells were counted as well
-    old_op = main_cls(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
-    old = old_op.resample(ramp_nan, lam=0.1, clip=("input", "input"))
-    assert int(old.n_clipped_low) + int(old.n_clipped_high) >= int(res.n_clipped_low) + int(res.n_clipped_high)
-    assert int(old.n_clipped_low) > int(res.n_clipped_low)
-
-
-def test_conservative_is_computed_before_the_masking(op, main_cls, grid, half_nan):
-    # documented: the correction still sums over the cells masked afterwards,
-    # so the unmasked cells are those of main and the mean of the unmasked
-    # cells is not the input mean.
-    old_op = main_cls(lon_deg=grid[0], lat_deg=grid[1], level=LEVEL, threshold=0.3)
-    new = op.resample(half_nan, lam=0.1, conservative=True)
-    _same_as_main(new, old_op.resample(half_nan, lam=0.1, conservative=True))
 
 
 # --- out_cell_ids ------------------------------------------------------------

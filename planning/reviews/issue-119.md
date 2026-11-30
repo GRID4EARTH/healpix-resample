@@ -39,3 +39,11 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Reused PR #120's implementation and merged the validated #125 fix.
+Kept min_valid_weight=0.5 and the zero-valid-weight NaN rule from the plan.
+Replaced healpy-only and historical-exec comparisons with healpix-geo
+geometry, same-version threshold comparisons and independent dense shares.
+Masking alone leaves retained-cell bias; masked fitting follows separately.
