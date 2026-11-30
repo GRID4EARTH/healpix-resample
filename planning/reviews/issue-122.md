@@ -1,29 +1,41 @@
-# Proposition pour Issue 122 biais autour des données manquantes
+# Review plan for #122: bias around missing samples
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 122](https://github.com/GRID4EARTH/healpix-resample/issues/122) — liée à PR 123, dépend de PR 120.
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/122
 
-**Décision.** Accepter le solveur masqué, la conservation sur les cellules réellement retournées et la limite d’équivalence avec un resampler reconstruit sans NaN lorsque `lam>0`.
+## Context
 
-**Prompt proposé**
+Fitting NaN samples as zeros can bias otherwise retained cells near missing-data regions. Existing PR #123 removes their data-term weight and depends on the coverage mask from PR #120. Do not implement the same fix independently.
 
-> Résous l’issue 122 via la PR 123 existante après la base de PR 120. Les échantillons NaN doivent avoir un poids nul dans le second membre et l’opérateur du CG ; renormalise le champ de référence par la couverture valide. Applique le même masque au solveur borné, à la correction conservative et au préconditionneur Jacobi. Préserve le chemin sans NaN. Valide le résultat contre des équations denses sur un champ rugueux bruité et plusieurs masques, puis contre un champ lisse connu près de trous et de frontières. Ajoute les batches à masques différents. Ne prétends pas à une égalité générale avec une reconstruction de géométrie sans NaN pour lam>0 ; documente les différences de normalisation et de régularisation approuvées. Réutilise les tests et modifications de PR 123 au lieu de les dupliquer.
+## Human decisions
 
-## Cadre d’exécution après validation
+Approve the per-row masked operator, conservation over returned cells, and the documented limits of equivalence to rebuilding geometry without missing samples when lam>0.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Give NaN samples zero weight in both the CG operator and right-hand side. Renormalize the reference field by valid coverage. Use the same mask in bounded fitting, conservative correction and Jacobi preconditioning. Preserve the fully valid path.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+Compare against independently assembled dense equations for a rough noisy field and several masks. Check a known smooth field near gaps and edges, batches with different masks, and plain/clip/Jacobi/conservative paths. Do not assume general equality with geometry reconstructed without NaNs at positive damping.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Resolve #122 through existing PR #123 after the PR #120 base. Remove NaN samples from the data term per row and renormalize the reference field. Propagate the mask through the bounded, conservative and Jacobi paths while preserving fully valid inputs. Validate against dense equations and the proposed smooth-field and mixed-mask cases. Document the approved normalization and regularization differences for lam>0 rather than claiming exact equivalence to a rebuilt resampler.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
