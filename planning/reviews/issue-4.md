@@ -39,3 +39,13 @@ Test outcomes above are proposed acceptance criteria unless explicitly identifie
 - [ ] Remaining functional decisions resolved
 
 Owner: to be assigned. Decision: approve, amend or defer.
+
+## Implementation update
+
+Implemented optional PSF valid_weight_fraction, using (valid @ M)/(1 @ M)
+and zero for zero geometric support. Shapes follow cell_data, including
+per-band masks. GroupBy already exposes geometric sample_count separately.
+New result fields are keyword-only, preserving derived positional fields.
+No universal confidence probability, signed-weight effective sample size or
+statistical uncertainty is claimed. Disabled diagnostics preserve the solve
+and avoid extra products; neighbours and operators are reused.
