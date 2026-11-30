@@ -74,6 +74,8 @@ apply and the destination values are again extensive.
 """
 from __future__ import annotations
 
+from healpix_resample._api import constructor_aliases
+
 import numpy as np
 from scipy import sparse
 
@@ -299,6 +301,7 @@ class OverlapConservativeResampler:
         ``(nlat * nlon,)``.
     """
 
+    @constructor_aliases
     def __init__(self, lon_bounds, lat_bounds, level, nest=True,
                  normalization="destination", *, ellipsoid="sphere", radius=None):
         if normalization not in ("destination", "covered"):

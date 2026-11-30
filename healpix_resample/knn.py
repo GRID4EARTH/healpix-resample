@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from typing import Generic, Tuple, Optional, Union
 
 import healpix_geo
+from healpix_resample._api import constructor_aliases
+
 import numpy as np
 import torch
 
@@ -1089,6 +1091,7 @@ class KNeighborsResampler(Generic[T_Array]):
     by solving a damped normal equation around a reference field ``x_ref = val @ M``.
     """
 
+    @constructor_aliases
     def __init__(
         self,
         lon_deg: T_Array,
