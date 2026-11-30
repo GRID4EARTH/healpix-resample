@@ -1,29 +1,41 @@
-# Proposition pour Issue 27 évolution compatible de l’API
+# Review plan for #27: backward-compatible API evolution
 
-Statut : à valider par les humains avant implémentation.
+Status: Human approval required before implementation.
 
-[Issue 27](https://github.com/GRID4EARTH/healpix-resample/issues/27)
+Source: https://github.com/GRID4EARTH/healpix-resample/issues/27
 
-**Décision.** Choisir les noms canoniques et la prise en charge de Grid avant implémentation. Les noms historiques sont conservés. Proposition de conflit : deux arguments équivalents sont acceptés ; deux valeurs incompatibles lèvent ValueError.
+## Context
 
-**Prompt proposé**
+The issue proposes clearer parameter names and a Grid-based input. Inventory current signatures and actual healpix-geo.Grid capabilities first. Historical names, positional calls and defaults must remain supported under this proposal.
 
-> Implémente seulement les alias approuvés dans l’issue 27, après inventaire des signatures actuelles et des capacités de healpix-geo.Grid. Conserve les paramètres historiques, les appels positionnels et les défauts. Centralise la résolution des alias avec une sentinelle distinguant argument absent et valeur par défaut ; applique la politique de conflits validée. Si grid est accepté, traduis-le explicitement vers niveau, ordre et modèle terrestre sans réinterprétation silencieuse. Ne déprécie pas les noms historiques sans calendrier approuvé. Tests : ancien appel et nouvel alias donnent les mêmes identifiants et valeurs ; valeurs équivalentes simultanées, conflits, appels positionnels, Grid sphérique/WGS84 et rayon personnalisé. Mets à jour les exemples tout en gardant au moins un test de l’API historique. N’ajoute pas de métrique géodésique si son calcul n’est pas implémenté.
+## Human decisions
 
-## Cadre d’exécution après validation
+Approve canonical names, aliases and Grid support before implementation. Proposed conflict policy: equivalent simultaneous values are accepted; incompatible values raise ValueError. Approve any deprecation schedule separately.
 
-À joindre à chaque prompt après validation humaine :
+## Proposed changes
 
-> Travaille sur GRID4EARTH/healpix-resample. Lis les instructions du dépôt et actualise l’issue, les discussions et les PR liées. Utilise une branche dédiée depuis la base approuvée. Applique uniquement les décisions validées ci-dessous. Conserve l’API et les valeurs par défaut sauf exception explicitement approuvée. Pour toute décision restante, présente les options sans implémenter arbitrairement un changement de contrat. Ajoute les tests approuvés, montre que le test de régression échoue sur la base lorsque c’est applicable, puis qu’il passe avec la correction. Exécute les tests ciblés et la suite pertinente dans l’environnement du dépôt. Ne remplace pas une assertion par un skip et ne relâche pas une tolérance pour masquer une régression. Prépare une PR en brouillon décrivant le comportement, la validation réelle et les limites. Ne fusionne pas et ne ferme pas manuellement d’issue.
+Implement only approved aliases through centralized resolution. Use a sentinel to distinguish an omitted argument from a default value. Translate Grid explicitly into level, ordering and Earth model. Do not advertise a geodesic metric that is not implemented.
 
-Les résultats attendus ci-dessous sont des **critères proposés**, pas des résultats déjà obtenus. Les données synthétiques doivent être déterministes, petites et indépendantes de téléchargements réseau.
+## Proposed tests and acceptance criteria
 
-## Décision de revue
+Old and aliased calls return the same identifiers and values. Cover equivalent simultaneous arguments, conflicts, positional calls, spherical/WGS84 Grid inputs and custom radius. Retain historical API tests even when examples use new names.
 
-- [ ] Comportement attendu et périmètre approuvés
-- [ ] Modifications proposées approuvées
-- [ ] Tests et critères de réussite approuvés
-- [ ] Compatibilité et dépendances approuvées
-- [ ] Décisions fonctionnelles restantes résolues
+## Proposed implementation prompt
 
-Responsable : à désigner. Décision : approuver, amender ou reporter.
+> Implement only the aliases and Grid support approved for #27. Preserve historical parameters, positional calls and defaults. Resolve aliases centrally with omission sentinels and the approved conflict policy. Add the proposed equivalence, conflict and Earth-model tests. Update examples while retaining legacy-call coverage. Do not deprecate names without an approved schedule or add unimplemented distance metrics.
+
+## Common instructions after approval
+
+> Work in GRID4EARTH/healpix-resample. Read repository instructions and refresh the relevant issue, discussions and linked PRs. Use a dedicated branch from the approved base. Implement only the decisions approved by humans. Preserve the API and defaults unless a specific exception has been approved. For unresolved decisions, present options instead of silently choosing a new contract. Add the approved tests, demonstrate a regression failure on the base where applicable, and then demonstrate success with the correction. Run targeted tests and the relevant suite in the repository environment. Do not replace assertions with skips or loosen tolerances to hide a regression. Prepare a draft implementation PR describing behavior, actual validation and limitations. Do not merge or manually close issues.
+
+Test outcomes above are proposed acceptance criteria unless explicitly identified as executed validation. Synthetic cases should be small, deterministic and independent of network downloads.
+
+## Review decision
+
+- [ ] Expected behavior and scope approved
+- [ ] Proposed changes approved
+- [ ] Tests and acceptance criteria approved
+- [ ] Compatibility and dependencies approved
+- [ ] Remaining functional decisions resolved
+
+Owner: to be assigned. Decision: approve, amend or defer.
