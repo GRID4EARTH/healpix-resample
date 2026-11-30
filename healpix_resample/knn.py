@@ -1362,7 +1362,7 @@ class KNeighborsResampler(Generic[T_Array]):
                 
         self.N = int(lon_t.numel())
  
-        if self.out_cell_ids is not None:
+        if self.out_cell_ids is not None and not self.group_by:
             
             # --- geometry buffers for optional fallbacks (e.g. when out_cell_ids forces empty columns)
 
