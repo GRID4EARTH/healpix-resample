@@ -315,15 +315,6 @@ def test_conservative_resampler_rejects_out_cell_ids(grid, parent_ids):
     # just documented (see the module's user-guide page).
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#54: GroupByResampler reaches a code path in knn.py:483 that assumes "
-        "state it never sets -- AttributeError: no attribute 'xyz_samples'. "
-        "strict=True means CI fails if this starts passing -- remove the marker "
-        "then."
-    ),
-)
 def test_groupby_resampler_silently_ignores_out_cell_ids(grid, parent_ids):
     lon, lat, val = grid
     pid = int(parent_ids[0])
@@ -341,3 +332,12 @@ def test_groupby_resampler_silently_ignores_out_cell_ids(grid, parent_ids):
     np.testing.assert_array_equal(
         np.sort(op_with.cell_ids.numpy()), np.sort(op_without.cell_ids.numpy())
     )
+
+def test_groupby_fixed_ids_preserve_values_as_well_as_identifiers(grid, parent_ids):
+    lon,lat,values=grid
+    ids=np.array([int(parent_ids[0])*4**(LEVEL-LEVEL_PARENT)],dtype="int64")
+    kwargs=dict(lon_deg=lon,lat_deg=lat,level=LEVEL,device="cpu",verbose=False)
+    with_ids=GroupByResampler(out_cell_ids=ids,**kwargs).resample(values)
+    without_ids=GroupByResampler(**kwargs).resample(values)
+    np.testing.assert_array_equal(with_ids.cell_ids,without_ids.cell_ids)
+    np.testing.assert_array_equal(with_ids.cell_data,without_ids.cell_data)
