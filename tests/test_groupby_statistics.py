@@ -61,3 +61,11 @@ def test_existing_reductions_and_result_positional_fields(reduction):
 def test_invalid_correction(correction):
     with pytest.raises(ValueError, match="correction"):
         GroupByResampler(lon_deg=[0.], lat_deg=[0.], level=2, correction=correction)
+
+
+def test_categorical_result_positional_compatibility():
+    from healpix_resample import CategoricalResampleResults
+    values=np.array([1.])
+    result=CategoricalResampleResults(values,values,None,None,None,None,values,values)
+    assert result.classes is values and result.scores is values
+    assert result.sample_count is None

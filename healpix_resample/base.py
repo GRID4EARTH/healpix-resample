@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Generic, Optional, TypeVar
 
 import numpy as np
@@ -108,4 +108,4 @@ class ResampleResults(Generic[T_Array]):
     n_clipped_low: T_Array | None = None
     n_clipped_high: T_Array | None = None
 
-    sample_count: T_Array | None = None
+    sample_count: T_Array | None = field(default=None, kw_only=True)
