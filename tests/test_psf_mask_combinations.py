@@ -15,10 +15,19 @@ PATHS=[{}, {"clip":("input","input")}, {"jacobi":True},
     ("cpu",torch.float32),("cpu",torch.float64),
     pytest.param("cuda",torch.float32,marks=pytest.mark.skipif(not torch.cuda.is_available(),reason="CUDA hardware unavailable")),
 ])
-def test_initial_guess_explicit_output_fill_and_mixed_masks(device,dtype,path):
+def test_initial_guess_explicit_output_fill_and_mixed_masks(device,dtype,path,monkeypatch):
     lon,lat=np.meshgrid(np.linspace(3,3.1,15),np.linspace(45,45.1,15))
     kwargs=dict(lon_deg=lon.ravel(),lat_deg=lat.ravel(),level=13,sigma_m=1200,
                  Npt=14,threshold=.1,dtype=dtype,device=device,verbose=False)
+    import healpix_resample.psf as psf_module
+    original_cg=psf_module.conjugate_gradient
+    def checked_cg(*args,**kwargs):
+        output,info=original_cg(*args,**kwargs)
+        if not bool(torch.isfinite(output).all()):
+            b=kwargs["b"]
+            raise AssertionError(f"Nonfinite CG result: shape={tuple(b.shape)}, b finite={torch.isfinite(b).all().item()}, x0 finite={torch.isfinite(kwargs['x0']).all().item() if kwargs.get('x0') is not None else True}, iterations={int(info['niters'])}, history={info['residual_norms'].cpu().tolist()}")
+        return output,info
+    monkeypatch.setattr(psf_module,"conjugate_gradient",checked_cg)
     base=PSFResampler(**kwargs)
     op=PSFResampler(**kwargs,out_cell_ids=base.cell_ids,fill_missing_out_cells=True)
     field=300+2*np.sin(lon.ravel()*100)+np.cos(lat.ravel()*30)
