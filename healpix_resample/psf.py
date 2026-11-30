@@ -16,11 +16,18 @@ from typing import Any, Callable, Generic, Optional, Tuple, Dict
 
 import math
 import numbers
+import warnings
+from healpix_resample._api import constructor_aliases, damping_alias
+
 import numpy as np
 import torch
 
 from healpix_resample.base import ResampleResults, T_Array, estimate_pixel_area
 from healpix_resample.knn import KNeighborsResampler, _safe_normalize, _sigma_level_m, _lonlat_to_xyz
+
+
+class UnderdeterminedPSFWarning(UserWarning):
+    """The undamped, unbounded PSF system has more cells than samples."""
 
 
 def _csr_transpose(A: torch.Tensor) -> torch.Tensor:
@@ -199,6 +206,12 @@ def conjugate_gradient(
     return x, info
 
 
+def _masked(r: torch.Tensor, mask: Optional[torch.Tensor]) -> torch.Tensor:
+    """``r`` with the masked samples (0 in ``mask``) set to 0; ``r`` if no mask.
+    In place: ``r`` is always a fresh product (``_rmatmul``, a difference)."""
+    return r if mask is None else r.mul_(mask)
+
+
 @torch.no_grad()
 def least_squares_cg(M,
         MT,
@@ -213,6 +226,7 @@ def least_squares_cg(M,
         M_t: Optional[torch.Tensor] = None,
         MT_t: Optional[torch.Tensor] = None,
         preconditioner: Optional[torch.Tensor] = None,
+        mask: Optional[torch.Tensor] = None,
         ):
     """
     Solve for delta in a damped least-squares problem without forming dense matrices.
@@ -251,13 +265,20 @@ def least_squares_cg(M,
         M_t, MT_t : optional transposes of ``M`` and ``MT`` stored as CSR
         (``_csr_transpose``); with them the products run as CSR x dense
         (see ``_rmatmul``), same result, much faster.
+        mask : (B, N) or None -- 1 for a sample that carries data, 0 for one
+        that does not (its value is not fitted). It multiplies the sample-space
+        residual in the right-hand side and in the operator,
+        ``(M^T diag(mask) M + damp I) delta = ((y - x_ref @ MT) * mask) @ M``,
+        so a masked sample has no weight in the fit. A 0/1 diagonal in sample
+        space keeps the operator self-adjoint and positive semi-definite in the
+        same inner products. None: every sample counts (unchanged).
     """
 
     # b = M^T y
-    b = _rmatmul(y - _rmatmul(x_ref, MT, MT_t), M, M_t)
+    b = _rmatmul(_masked(y - _rmatmul(x_ref, MT, MT_t), mask), M, M_t)
     def A_mv(v: torch.Tensor) -> torch.Tensor:
         # (M^T M + damp I) v
-        return _rmatmul(_rmatmul(v, MT, MT_t), M, M_t) + damp * v
+        return _rmatmul(_masked(_rmatmul(v, MT, MT_t), mask), M, M_t) + damp * v
 
     x, info = conjugate_gradient(
         A_mv=A_mv, b=b, x0=x0, max_iter=max_iter, tol=tol, verbose=verbose, weight=weight,
@@ -283,6 +304,7 @@ def bounded_least_squares_cg(M,
         M_t: Optional[torch.Tensor] = None,
         MT_t: Optional[torch.Tensor] = None,
         preconditioner: Optional[torch.Tensor] = None,
+        mask: Optional[torch.Tensor] = None,
         ):
     """
     Same damped weighted least-squares problem as ``least_squares_cg``,
@@ -318,8 +340,8 @@ def bounded_least_squares_cg(M,
 
     Shapes:
         lower, upper : (B, K), bounds on ``delta`` (``-inf``/``+inf`` where a
-        side is not constrained). Everything else (``M_t``, ``MT_t``
-        included) as in :func:`least_squares_cg`.
+        side is not constrained). Everything else (``M_t``, ``MT_t`` and
+        ``mask`` included) as in :func:`least_squares_cg`.
 
     Returns:
         delta: (B, K)
@@ -327,10 +349,10 @@ def bounded_least_squares_cg(M,
         ``niters`` (their total), ``n_outer`` and the final ``at_lower`` /
         ``at_upper`` masks (B, K) of the cells held at a bound.
     """
-    b = _rmatmul(y - _rmatmul(x_ref, MT, MT_t), M, M_t)
+    b = _rmatmul(_masked(y - _rmatmul(x_ref, MT, MT_t), mask), M, M_t)
 
     def A_mv(v: torch.Tensor) -> torch.Tensor:
-        return _rmatmul(_rmatmul(v, MT, MT_t), M, M_t) + damp * v
+        return _rmatmul(_masked(_rmatmul(v, MT, MT_t), mask), M, M_t) + damp * v
 
     x = torch.minimum(torch.maximum(x0, lower), upper)
     if b.shape[-1] == 0:
@@ -437,6 +459,7 @@ def _clip_bounds(clip, y, valid) -> Tuple[torch.Tensor, torch.Tensor]:
 
 
 class PSFResampler(KNeighborsResampler, Generic[T_Array]):
+    @constructor_aliases
     def __init__(
         self,
         lon_deg,
@@ -767,7 +790,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     topv, topi = torch.topk(dots, k=min(Npt_fallback, self.N), largest=False)
 
                     add_rows.append(topi.to(torch.long))
-                    add_cols.append(torch.tensor(bad_k[kb:kb+1], dtype=torch.long))
+                    add_cols.append(bad_k[kb:kb+1].clone().to(device=self.device, dtype=torch.long))
                     add_vals.append(torch.ones([1], dtype=self.dtype,device=self.device))
                     # this fallback column's raw weight is that single sample's
                     # own area (consistent units with area-weighted norm_col
@@ -801,86 +824,43 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 norm_col = norm_col.clone()
                 norm_col[bad_k] = torch.stack(fallback_area)
 
-            # do the same for the transpose
-            # weak/empty rows in MT (per input sample) -- again compared
-            # against the area-independent raw weight sum (norm_row and
-            # norm_row_raw only differ by each sample's own area factor,
-            # which cancels out of MT itself, but not out of a raw threshold
-            # comparison). This is a *sample*-side concern (affects
-            # invert()), unrelated to which output cells resample() can
-            # compute -- so it's gated by the same fill_missing_out_cells
-            # flag (same expensive-fallback tradeoff) but doesn't feed
-            # uncomputable_out_cells.
-            bad_k = torch.nonzero(norm_row_raw <= self.threshold).reshape(-1)
-
-            # With K = 0 (no requested cell has support, see out_cell_ids in
-            # KNeighborsResampler) there is no cell to link a sample to.
-            if bad_k.numel() > 0 and self.fill_missing_out_cells and self.K > 0:
-
-                # Require geometry buffers (unit vectors)
-                if (not hasattr(self, "xyz_samples")) or (not hasattr(self, "xyz_cells")):
-                    raise RuntimeError(
-                        "Fallback for missing out_cell_ids columns requires "
-                        "self.xyz_samples (N,3) and self.xyz_cells (K,3)."
-                    )
-
-                # We'll REPLACE these columns: remove their current entries first
-                I = MT_coo.indices()
-                V = MT_coo.values()
-                rows0 = I[0]
-                cols0 = I[1]
-
-                bad_set = set(int(x) for x in bad_k.detach().cpu().numpy().astype(np.int64))
-                keep_mask = torch.ones_like(cols0, dtype=torch.bool)
-                for kb in bad_set:
-                    keep_mask &= (cols0 != int(kb))
-
-                base_rows = rows0[keep_mask]
-                base_cols = cols0[keep_mask]
-                base_vals = V[keep_mask]
-
-                # Fallback parameters (bilinear spirit)
-                Npt_fallback = 1          # like bilinear
-                eps = 1e-6
-                sigma = float(self.sigma_m) if hasattr(self, "sigma_m") else 1.0
-
-                add_rows, add_cols, add_vals = [], [], []
-                
-                # For each bad column, pick the closest source sample
-                for kb in range(len(bad_k)):
-                    kb = int(kb)
-                    # cosine similarity between all samples and the cell center
-                    # (N,) = (N,3) @ (3,)
-                    u = self.xyz_samples[bad_k[kb]]      # (3)
-                    v = self.xyz_cells            # (K,3)
-
-                    dots = torch.sum((u - v)*(u - v), dim=1)    # (N,)
-
-
-                    # take top-Npt_fallback closest (largest dot = smallest angular distance)
-                    topv, topi = torch.topk(dots, k=min(Npt_fallback, self.K), largest=False)
-                    
-                    add_rows.append(topi.to(torch.long))
-                    add_cols.append(torch.tensor(bad_k[kb:kb+1], dtype=torch.long))
-                    add_vals.append(torch.ones([1], dtype=self.dtype,device=self.device))
-
-                add_rows = torch.cat(add_rows, dim=0)
-                add_cols = torch.cat(add_cols, dim=0)
-                add_vals = torch.cat(add_vals, dim=0)
-                
-                # rebuild M and coalesce
-                new_rows = torch.cat([base_rows, add_rows], dim=0)
-                new_cols = torch.cat([base_cols, add_cols], dim=0)
-                new_vals = torch.cat([base_vals, add_vals], dim=0)
-                
+            if self.fill_missing_out_cells and self.K > 0:
+                # Repair both directions from ONE raw link matrix. Updating
+                # M and MT independently destroys weighted adjointness and
+                # can make bounded CG diverge in mixed-mask batches.
+                links = M_coo.indices()
+                rows, cols = links[0], links[1]
+                raw = M_coo.values() * norm_col[cols]
+                row_weight = torch.bincount(rows, weights=raw, minlength=self.N).to(self.dtype)
+                weak = (row_weight <= self.threshold * self.area) & (self.area > 0)
+                weak_rows = torch.nonzero(weak).reshape(-1)
+                if weak_rows.numel():
+                    keep = ~weak[rows]
+                    rows, cols, raw = rows[keep], cols[keep], raw[keep]
+                    targets = []
+                    for sample in weak_rows:
+                        distance = ((self.xyz_cells - self.xyz_samples[sample]) ** 2).sum(dim=1)
+                        targets.append(torch.argmin(distance))
+                    rows = torch.cat([rows, weak_rows])
+                    cols = torch.cat([cols, torch.stack(targets)])
+                    raw = torch.cat([raw, self.area[weak_rows]])
+                shared = torch.sparse_coo_tensor(
+                    torch.stack([rows, cols]), raw, size=(self.N, self.K),
+                    dtype=self.dtype, device=self.device,
+                ).coalesce()
+                rows, cols = shared.indices()
+                raw = shared.values()
+                norm_col = torch.bincount(cols, weights=raw, minlength=self.K).to(self.dtype)
+                norm_row = torch.bincount(rows, weights=raw, minlength=self.N).to(self.dtype)
+                M_coo = torch.sparse_coo_tensor(
+                    torch.stack([rows, cols]), _safe_normalize(raw, norm_col[cols]),
+                    size=(self.N, self.K), dtype=self.dtype, device=self.device,
+                ).coalesce()
                 MT_coo = torch.sparse_coo_tensor(
-                    torch.stack([new_rows, new_cols], dim=0),
-                    new_vals,
-                    size=(self.K, self.N),
-                    device=self.device,
-                    dtype=self.dtype,
-                ).coalesce() 
-                
+                    torch.stack([cols, rows]), _safe_normalize(raw, norm_row[rows]),
+                    size=(self.K, self.N), dtype=self.dtype, device=self.device,
+                ).coalesce()
+
         # Dx: the raw (pre-normalization) per-cell weight columns of M were
         # divided by -- i.e. the weighted inner product <.,.>_Dx that MT is
         # the adjoint of M for (MT = Dx @ M.T @ Dy^-1). Needed by resample()
@@ -986,34 +966,48 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             self._cg_t_key = key
         return self._cg_t
 
-    def _cg_diagonal(self) -> torch.Tensor:
+    def _cg_diagonal(self, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         """Diagonal of the Conjugate Gradient operator without damping,
-        ``v -> (v @ MT) @ M``: ``d_k = sum_n MT[k, n] M[n, k]`` (K,). Built once."""
-        if getattr(self, "_cg_diag", None) is None:
-            import scipy.sparse
+        ``v -> (v @ MT) @ M``: ``d_k = sum_n MT[k, n] M[n, k]`` (K,). Built once.
 
-            M_t, MT_t = (
-                self._M_t if getattr(self, "_M_t", None) is not None else _csr_transpose(self.M),
-                self._MT_t if getattr(self, "_MT_t", None) is not None else _csr_transpose(self.MT),
+        With ``mask`` (B, N), 1 for a sample that carries data and 0 for one
+        that does not, the diagonal of the masked operator, one per row:
+        ``d_bk = sum_n MT[k, n] M[n, k] mask[b, n]`` (B, K)."""
+        if mask is None and getattr(self, "_cg_diag", None) is not None:
+            return self._cg_diag
+        import scipy.sparse
+
+        M_t, MT_t = (
+            self._M_t if getattr(self, "_M_t", None) is not None else _csr_transpose(self.M),
+            self._MT_t if getattr(self, "_MT_t", None) is not None else _csr_transpose(self.MT),
+        )
+
+        def sp(A):
+            return scipy.sparse.csr_matrix(
+                (A.values().cpu().numpy(), A.col_indices().cpu().numpy(),
+                 A.crow_indices().cpu().numpy()),
+                shape=tuple(A.shape),
             )
 
-            def sp(A):
-                return scipy.sparse.csr_matrix(
-                    (A.values().cpu().numpy(), A.col_indices().cpu().numpy(),
-                     A.crow_indices().cpu().numpy()),
-                    shape=tuple(A.shape),
-                )
-
-            d = np.asarray(sp(M_t).multiply(sp(MT_t).T).sum(axis=1)).reshape(-1)
+        # (K, N): the terms MT[k, n] M[n, k] of the diagonal, summed over n.
+        # Not kept (about the size of the operator): a call with a mask builds
+        # them again.
+        terms = sp(M_t).multiply(sp(MT_t).T).tocsr()
+        if mask is None:
+            d = np.asarray(terms.sum(axis=1)).reshape(-1)
             self._cg_diag = torch.as_tensor(d, dtype=self.dtype, device=self.device)
-        return self._cg_diag
+            return self._cg_diag
+        d = np.asarray(terms @ mask.to(self.dtype).cpu().numpy().T)            # (K, B)
+        return torch.as_tensor(d, dtype=self.dtype, device=self.device).T      # (B, K), a view
 
-    def _jacobi(self, lam: float) -> torch.Tensor:
-        """Inverse diagonal of ``MT M + lam`` (1 where it is 0)."""
-        d = self._cg_diagonal() + lam
+    def _jacobi(self, lam: float, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """Inverse diagonal of ``MT M + lam`` (1 where it is 0), (K,), or one
+        per row (B, K) with a sample ``mask`` (see :meth:`_cg_diagonal`)."""
+        d = self._cg_diagonal(mask) + lam
         return torch.where(d > 0, 1.0 / torch.where(d > 0, d, 1.0), 1.0)
 
     @torch.no_grad()
+    @damping_alias
     def resample(
         self,
         val: T_Array,
@@ -1028,6 +1022,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         max_outer: int = 10,
         jacobi: bool = False,
         min_valid_weight: float = 0.5,
+        return_coverage: bool = False,
     ) -> ResampleResults[T_Array]:
         """Estimate the HEALPix field from unstructured samples.
 
@@ -1048,6 +1043,10 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 ``mean(hval) == sum(val*area)/sum(area)``. Because HEALPix
                 cells are equal-area, this is equivalent to conserving the
                 total area-integrated quantity. See ``area`` in ``__init__``.
+                In a batch row with NaN samples the mean is taken over the
+                cells that are returned (not NaN, see "NaN handling") and the
+                sums over the valid samples: the returned cells meet the
+                target exactly, also with the default ``min_valid_weight``.
                 Off by default -- does not change existing behaviour.
             clip: ``None`` (the default: unconstrained fit, existing
                 behaviour) or a pair ``(lo, hi)`` of hard bounds on the
@@ -1068,6 +1067,24 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 that have no valid weight at all, ``1.0`` only keeps cells
                 whose whole support is valid. Rows without any NaN sample
                 are never masked.
+
+        Coverage diagnostics
+        --------------------
+        return_coverage=True returns valid_weight_fraction with the same shape
+        as cell_data: (valid @ M) / (1 @ M), using nonnegative reference weights
+        (Gaussian links plus nearest-sample links when filling is requested).
+        Cells with no geometric support have fraction zero. All-NaN rows have
+        zero coverage. Coverage is not a confidence probability or uncertainty;
+        low-coverage cells can still be masked by min_valid_weight. Disabling
+        this option preserves the solve and avoids the additional products.
+        GroupBy reports geometric sample_count separately, including NaNs.
+
+        Sparse sampling
+        ---------------
+        With lam=0 and clip=None, more cells than input samples triggers
+        UnderdeterminedPSFWarning. This structural count check does not detect
+        every ill-conditioned system and does not change the solution. Choose
+        damping or physical bounds explicitly for sparse inputs.
 
         Bounded fit
         -----------
@@ -1112,17 +1129,59 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         *entire* batch row into NaN -- not just the cells near the bad
         sample, unlike ``BilinearResampler``/``NearestResampler``.
 
-        Concretely: NaN samples are replaced by ``0`` (per batch row) before
-        computing ``x_ref`` and before entering the CG solve. This removes the
-        sample's *value* contribution, but ``self.M``'s columns are
-        pre-normalized at construction time against *all* samples that can
-        reach a cell, so a zeroed NaN sample still counts in the denominator:
-        the surviving samples' weight in a cell at the border of a NaN area is
-        diluted, and the value is pulled towards 0. A cell whose support holds
-        only NaN samples would be solved from zeros alone.
+        Concretely: NaN samples are replaced by ``0`` (per batch row) so that
+        no NaN enters the products, and they carry no weight in the fit. With
+        ``v`` the valid mask of the row (1 for a sample, 0 for a NaN sample),
+        the reference field is the mean of the valid samples,
+        ``x_ref = (y @ M) / share`` where ``share = (v @ M) / (1 @ M)`` is the
+        share of valid weight of the cell (1 without NaN, so ``x_ref = y @ M``
+        there), and the system solved for ``delta`` is
+        ``(M^T diag(v) M + lam I) delta = ((y - x_ref @ MT) * v) @ M``: the
+        residual of a NaN sample is not fitted. The same holds with ``clip``
+        (the bounded fit), with ``conservative=True`` (the correction uses the
+        masked operator, and its constraint is on the cells that are
+        returned) and with ``jacobi=True`` (one diagonal per row). The sparse
+        operators ``M`` and ``MT`` are the ones built at construction, whatever
+        the NaN pattern of the row, and rows with different patterns can be
+        resampled in one call. A NaN sample behaves as if it were absent
+        (the cells next to it are those of the system with its rows deleted)
+        for ``lam -> 0``. With ``lam > 0`` the damping towards ``x_ref`` acts
+        with the full kernel weight: in a cell with a share of valid weight
+        below 1 the regularisation towards the reference field is stronger,
+        by the factor ``1 / share``, than if the NaN samples were absent
+        (equal for ``lam -> 0``). A resampler built from the valid samples
+        only also normalises the kernel weights of the samples next to the
+        gap over its own cells, so the two are not equal there to better than
+        a few per cent of the kernel weight.
 
-        To keep such cells from passing as data, the share of valid weight of
-        each output cell is computed per batch row, ``(valid @ M) / (1 @ M)``
+        Input without NaN samples goes through the unchanged operations
+        (bit for bit the same cell data and ``cg_niters``). In a batch with
+        mixed rows, a row without NaN samples equals the same row resampled
+        alone to the solver tolerance, not bit for bit: the stopping test of
+        the CG is shared by the rows of a call.
+
+        Cost with NaN samples (only when some row has them): a float
+        ``(B, N)`` mask, the in-place product of the residual with it in each
+        CG iteration (no new array), a ``(B, K)`` boolean, and for the
+        reference field two ``(P, K)`` temporaries for the ``P`` rows with NaN.
+        With ``jacobi=True`` one preconditioner per row, ``(B, K)`` instead of
+        ``(K,)``, and its setup builds the ``(K, N)`` sparse terms of the
+        diagonal again in each call (they are not kept) with a ``(B, K)``
+        product, transient. With ``conservative=True`` the correction solves
+        one right-hand side per row, ``(S, K)`` arrays for the target, the
+        mask of the returned cells and the correction, and ``S`` times the
+        matrix products of the single right-hand side of an input without NaN.
+        For float32, ``B = 20``, ``N = 2e6``, ``K = 4e6`` (``(B, N)`` 160 MB,
+        ``(B, K)`` 320 MB, sizes from the shapes, not measured): mask 160 MB,
+        boolean 80 MB, reference temporaries up to 640 MB, ``jacobi`` 320 MB
+        kept and about 1 GB transient, ``conservative`` 3 x 320 MB. On a
+        10000-sample test grid (one thread) one row with NaN samples took 3 to
+        10 % longer than the same row without; ``conservative=True`` with 8
+        rows, one with NaN samples, 1.7 times as long.
+
+        Cells with little valid weight stay badly determined, as they rest on
+        few valid samples. To keep such cells from passing as data, the share
+        of valid weight of each output cell is computed per batch row, ``(valid @ M) / (1 @ M)``
         (the operator that gives ``x_ref`` applied to the valid mask, divided
         by the same operator applied to all-ones, so it does not depend on how
         ``M`` is normalized), and the cells whose share is below
@@ -1133,15 +1192,17 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         ``1.0`` does not mask cells that are fully valid). Rows without NaN
         samples skip this step and are unchanged. With ``clip``, the masked
         cells are not counted in ``n_clipped_low`` / ``n_clipped_high``. With
-        ``conservative=True`` the correction is still computed before the
-        masking, like for the uncomputable cells below. The cells that remain
-        keep the dilution described above, bounded by ``min_valid_weight``;
-        raise it to keep cells with a mostly valid support only.
+        ``conservative=True`` the constraint is on the cells that are
+        returned, so cells that are masked (and cells without valid weight) do
+        not take part in it; the cells flagged uncomputable below are left out
+        of it too. ``min_valid_weight`` bounds how little valid support a
+        returned cell has.
 
         The default ``min_valid_weight=0.5`` changes earlier results: cells
         less than half covered by valid samples, at the edge of a NaN area,
         used to come back diluted towards 0 and are now NaN;
-        ``min_valid_weight=0.0`` keeps them.
+        ``min_valid_weight=0.0`` keeps them (computed from the valid samples
+        only).
 
         Batch rows where *every* sample is NaN are handled separately: they
         are excluded from the CG solve entirely (rather than relying on the
@@ -1174,6 +1235,15 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             raise ValueError(
                 f"min_valid_weight must be a number in [0, 1], got {min_valid_weight!r}."
             )
+        if lam == 0 and clip is None and self.K > self.N:
+            warnings.warn(
+                "Potentially underdetermined PSF fit: more output cells than input "
+                "samples with lam=0 and clip=None; use explicit damping or bounds. "
+                "This count check is not a condition-number estimate.",
+                UnderdeterminedPSFWarning, stacklevel=2,
+            )
+        if not isinstance(return_coverage, bool):
+            raise ValueError("return_coverage must be a boolean")
         y = val if isinstance(val, torch.Tensor) else torch.as_tensor(val)
         y = y.to(self.device, dtype=self.dtype)
         clean_shape=False
@@ -1205,7 +1275,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         # Cells whose share of valid weight is too low, per row, to be masked
         # after the solve. Only rows with some, but not all, NaN samples need
         # it (all-NaN rows are NaN already; full rows stay untouched).
-        low_valid = None
+        low_valid = has_valid = None
         partial = row_has_data & nan_mask.any(dim=-1)
         if bool(partial.any()):
             psel = torch.nonzero(partial, as_tuple=False).reshape(-1)
@@ -1220,6 +1290,15 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             low = low & has_w
             low_valid = torch.zeros(B, x_ref.shape[1], dtype=torch.bool, device=self.device)
             low_valid[psel] = low
+            # NaN samples carry no weight: the reference field is the mean of
+            # the valid samples only, ``y @ M`` renormalised by the share of
+            # valid weight (1 where every sample is valid, so rows without NaN
+            # keep ``y @ M``). A cell without valid weight keeps 0.
+            x_ref[psel] = x_ref[psel].div_(torch.where(share > 0, share, torch.ones_like(share)))
+            # per batch row, a cell with some valid weight (for the
+            # conservative correction below)
+            has_valid = torch.ones(B, x_ref.shape[1], dtype=torch.bool, device=self.device)
+            has_valid[psel] = share > 0
 
         if x0 is None:
             x0 = torch.zeros_like(x_ref)
@@ -1238,8 +1317,11 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             n_clipped_high = torch.zeros(B, dtype=torch.int64, device=self.device)
 
         if bool(row_has_data.any()):
-            pinv = self._jacobi(float(lam)) if jacobi else None
             sel = torch.nonzero(row_has_data, as_tuple=False).reshape(-1)
+            # 1 for the samples that carry data, only if some row has NaN
+            # samples (rows without any have a mask of ones: unchanged)
+            mask_sel = valid[sel].to(self.dtype) if has_valid is not None else None
+            pinv = self._jacobi(float(lam), mask_sel) if jacobi else None
             y_sel = y_filled[sel]
             x_ref_sel = x_ref[sel]
             x0_sel = x0[sel]
@@ -1259,6 +1341,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     M_t=M_t,
                     MT_t=MT_t,
                     preconditioner=pinv,
+                    mask=mask_sel,
                 )
             else:
                 # bounds on hval, per row (S,1), turned into bounds on delta (S,K)
@@ -1280,6 +1363,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     M_t=M_t,
                     MT_t=MT_t,
                     preconditioner=pinv,
+                    mask=mask_sel,
                 )
                 held_lo, held_hi = info["at_lower"], info["at_upper"]
 
@@ -1310,19 +1394,37 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 area_b = area[None, :].expand(valid_sel.shape[0], -1)
                 area_valid_sum = (area_b * valid_sel).sum(dim=-1, keepdim=True)             # (S,1)
                 target_mean = (y_sel * area_b).sum(dim=-1, keepdim=True) / area_valid_sum   # (S,1)
-                F_target = target_mean * self.K                                             # (S,1)
+                if mask_sel is None:
+                    live_f = None
+                    F_target = target_mean * self.K                                         # (S,1)
+                else:
+                    # the constraint is on the cells that are returned (those
+                    # with enough valid weight): 1 there, 0 elsewhere, per row
+                    live_f = (has_valid[sel] & ~low_valid[sel]).to(self.dtype)       # (S,K)
+                    if self.uncomputable_out_cells is not None and self.uncomputable_out_cells.numel() > 0:
+                        live_f[:, self.uncomputable_out_cells] = 0.0
+                    F_target = target_mean * live_f.sum(dim=-1, keepdim=True)
+
+                def _lsum(t: torch.Tensor) -> torch.Tensor:
+                    # sum over the cells of the constraint, per row (S,1)
+                    return t.sum(dim=-1, keepdim=True) if live_f is None else (t * live_f).sum(dim=-1, keepdim=True)
 
                 def _Hmv(v: torch.Tensor) -> torch.Tensor:
-                    return _rmatmul(_rmatmul(v, MT_op, MT_t), M_op, M_t) + float(lam) * v
+                    return _rmatmul(_masked(_rmatmul(v, MT_op, MT_t), mask_sel), M_op, M_t) + float(lam) * v
 
                 dxinv_c = (1.0 / self.cell_weight).unsqueeze(0)  # (1,K) = Dx^-1 @ 1_K
+                if live_f is not None:
+                    # the masked operator is one per row, and the cells that
+                    # are not returned (among them those without valid weight,
+                    # out of the range of H when lam = 0) are left out
+                    dxinv_c = dxinv_c * live_f                                              # (S,K)
                 if clip is None:
                     w, _ = conjugate_gradient(
                         A_mv=_Hmv, b=dxinv_c, max_iter=max_iter, tol=tol,
                         verbose=False, weight=self.cell_weight,
                     )                                                                      # (1,K)
 
-                    mu = (F_target - hval[sel].sum(dim=-1, keepdim=True)) / w.sum()         # (S,1)
+                    mu = (F_target - _lsum(hval[sel])) / _lsum(w)                            # (S,1)
                     hval[sel] = hval[sel] + mu * w                                          # (S,K)
                 else:
                     # Same correction, restricted to the cells the bounded fit
@@ -1342,8 +1444,8 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                             A_mv=_Hfree, b=free_f * dxinv_c, max_iter=max_iter, tol=tol,
                             verbose=False, weight=self.cell_weight,
                         )                                                                  # (S,K)
-                        w_sum = w.sum(dim=-1, keepdim=True)
-                        gap = F_target - base.sum(dim=-1, keepdim=True)
+                        w_sum = _lsum(w)
+                        gap = F_target - _lsum(base)
                         mu = torch.where(w_sum != 0, gap / torch.where(w_sum != 0, w_sum, 1.0), 0.0)
                         cand = base + mu * w
                         below = (free_f > 0) & (cand < lo_sel)
@@ -1382,18 +1484,30 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         # every other cell's correction via hval[sel].sum(). Note this means
         # conservative=True's global constraint is still computed *including*
         # these cells' (pre-nan) contribution -- a known, minor interaction
-        # this flag doesn't attempt to fully resolve.
+        # this flag doesn't attempt to fully resolve (a batch with NaN samples
+        # does leave them out of the constraint, see the correction above).
         if self.uncomputable_out_cells is not None and self.uncomputable_out_cells.numel() > 0:
             hval[:, self.uncomputable_out_cells] = float("nan")
 
+        coverage = None
+        if return_coverage:
+            # Reuse the existing reference operator: no neighbour reconstruction.
+            total = _rmatmul(torch.ones((1, self.N), device=self.device, dtype=self.dtype), M_op, M_t)
+            valid_weights = _rmatmul(valid.to(self.dtype), M_op, M_t)
+            coverage = torch.where(total > 0, valid_weights / torch.where(total > 0, total, 1.), 0.)
+
         if val is not None and val.ndim == 1:
             hval = hval[0]
+            if coverage is not None:
+                coverage = coverage[0]
             if n_clipped_low is not None:
                 n_clipped_low, n_clipped_high = n_clipped_low[0], n_clipped_high[0]
 
         cell_ids = self.cell_ids
 
         if not isinstance(val, torch.Tensor):
+            if coverage is not None:
+                coverage = coverage.cpu().numpy()
             hval= hval.cpu().numpy()
             cell_ids = cell_ids.cpu().numpy()
             cg_residual_norms = cg_residual_norms.cpu().numpy()
@@ -1409,5 +1523,6 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             cg_niters=cg_niters,
             n_clipped_low=n_clipped_low,
             n_clipped_high=n_clipped_high,
+            valid_weight_fraction=coverage,
         )
   

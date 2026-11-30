@@ -92,6 +92,10 @@ class ResampleResults(Generic[T_Array]):
         Number of output cells held at the lower bound, per batch row, by a
         bounded fit (``PSFResampler.resample(..., clip=...)``); ``None``
         otherwise.
+    valid_weight_fraction : numpy.ndarray or torch.Tensor or None
+        Optional PSF valid operator-weight fraction, same shape as cell_data.
+        Zero denotes no geometric support or no valid observations. This is
+        coverage, not a confidence probability or statistical uncertainty.
     sample_count : numpy.ndarray or torch.Tensor or None
         Geometric observations per cell, shape (K,), integer; includes NaN
         values and is shared across batch rows. Currently returned by GroupBy.
@@ -109,3 +113,5 @@ class ResampleResults(Generic[T_Array]):
     n_clipped_high: T_Array | None = None
 
     sample_count: T_Array | None = field(default=None, kw_only=True)
+
+    valid_weight_fraction: T_Array | None = field(default=None, kw_only=True)

@@ -48,8 +48,48 @@ jobs:
           cp /tmp/patched-psf.py healpix_resample/psf.py
           pixi run pytest tests/test_psf_zero_rhs.py -q
 
+      - name: Fetch the pinned no-NaN comparison source
+        run: git fetch --depth=1 origin 2be7c6270aa8b2345b231b26f5aeabaa71555276
+
+      - name: Demonstrate masked-fit regression against the previous source
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 130
+        shell: bash
+        run: |
+          git fetch --depth=1 origin bac4dde2dc9a14bed7e40ee10d7c389b0bdaadb5
+          cp healpix_resample/psf.py /tmp/masked-psf.py
+          trap 'cp /tmp/masked-psf.py healpix_resample/psf.py' EXIT
+          git show bac4dde2dc9a14bed7e40ee10d7c389b0bdaadb5:healpix_resample/psf.py > healpix_resample/psf.py
+          set +e
+          pixi run pytest tests/test_psf_nan_samples.py -k masked_fit_equals_the_dense_solution -q --junitxml=/tmp/masked-red.xml
+          code=$?
+          set -e
+          test "$code" -eq 1
+          pixi run python -c "import xml.etree.ElementTree as E; cases=list(E.parse('/tmp/masked-red.xml').iter('testcase')); assert len(cases)==4; assert all(c.find('failure') is not None and c.find('error') is None for c in cases); print('Pre-fix dense-equation regression: 4 failed as expected')"
+          cp /tmp/masked-psf.py healpix_resample/psf.py
+
+      - name: Demonstrate the filled-operator adjoint regression
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 131
+        shell: bash
+        run: |
+          git fetch --depth=1 origin 379ab72b5547aa36be17340034014829026a95f1
+          cp healpix_resample/psf.py /tmp/paired-psf.py
+          trap 'cp /tmp/paired-psf.py healpix_resample/psf.py' EXIT
+          git show 379ab72b5547aa36be17340034014829026a95f1:healpix_resample/psf.py > healpix_resample/psf.py
+          set +e
+          pixi run pytest tests/test_psf_mask_combinations.py -k filled_operator_preserves_weighted_adjointness -q --junitxml=/tmp/paired-red.xml
+          code=$?
+          set -e
+          test "$code" -eq 1
+          pixi run python -c "import xml.etree.ElementTree as E; cases=list(E.parse('/tmp/paired-red.xml').iter('testcase')); assert len(cases)==1 and cases[0].find('failure') is not None and cases[0].find('error') is None; print('Pre-fix filled-operator adjoint regression failed as expected')"
+          cp /tmp/paired-psf.py healpix_resample/psf.py
+
       - name: Run tests
         run: pixi run pytest -v --cov=healpix_resample --cov-report=term-missing
+
+      - name: Measure masked-fit CPU timing and process peak RSS
+        run: |
+          pixi run python -m healpix_resample.diagnostics.masked_fit_benchmark --side 100 --batch 4 --repeats 3 --output "$RUNNER_TEMP/masked-fit-benchmark.json"
+          cat "$RUNNER_TEMP/masked-fit-benchmark.json"
 
   notebooks:
     name: notebook environment

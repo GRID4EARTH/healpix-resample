@@ -157,3 +157,17 @@ def recommend_npt(
         "sigma_over_cell": sigma / cell,
         "cell_size_m": cell,
     }
+
+
+def psf_parameters(fwhm_m: float, level: int, *, target_mass: float = 0.99,
+                   radius: float = 6371000.0) -> dict:
+    """Canonical operator scale and neighbour count for an intended FWHM.
+
+    Returns sigma_m and Npt for PSFResampler. This only converts kernel
+    geometry; it does not choose damping, stopping criteria or error budgets.
+    """
+    if not math.isfinite(fwhm_m) or fwhm_m <= 0:
+        raise ValueError("fwhm_m must be finite and positive")
+    scale = fwhm_to_scale(fwhm_m)
+    return {"sigma_m": scale,
+            "Npt": recommend_npt(scale, level, target_mass=target_mass, radius=radius)["npt"]}
