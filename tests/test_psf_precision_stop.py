@@ -1,4 +1,4 @@
-"""Explicit PSF precision-aware stopping; historical defaults stay intact."""
+"""Default PSF precision-aware stopping with an explicit legacy escape hatch."""
 import warnings
 from types import SimpleNamespace
 
@@ -46,13 +46,15 @@ def test_opt_in_matches_explicit_tolerance_and_does_not_change_subsequent_calls(
     effective = max(tol, 10 * torch.finfo(op.dtype).eps)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UnderdeterminedPSFWarning)
-        baseline = op.resample(values, tol=tol)
+        baseline = op.resample(values, tol=tol, precision_aware=False)
         disabled = op.resample(values, tol=tol, precision_aware=False)
         experiment = op.resample(values, tol=tol, precision_aware=True)
-        explicit = op.resample(values, tol=effective)
-        repeated = op.resample(values, tol=tol)
+        explicit = op.resample(values, tol=effective, precision_aware=False)
+        repeated = op.resample(values, tol=tol, precision_aware=False)
+        default = op.resample(values, tol=tol)
     for name in ("cell_data", "cell_ids", "cg_residual_norms", "cg_niters"):
         np.testing.assert_array_equal(getattr(experiment, name), getattr(explicit, name))
+        np.testing.assert_array_equal(getattr(experiment, name), getattr(default, name))
         np.testing.assert_array_equal(getattr(baseline, name), getattr(repeated, name))
         np.testing.assert_array_equal(getattr(baseline, name), getattr(disabled, name))
         if tol >= effective:
@@ -181,12 +183,15 @@ def test_experimental_paths_with_masks_initial_guess_and_explicit_cells(sparse_c
     actual = op.resample(source, x0=x0, lam=.1, max_iter=500, precision_aware=True, **path)
     effective = max(1e-8, 10 * torch.finfo(dtype).eps)
     reference = op.resample(source, x0=x0, lam=.1, max_iter=500, tol=effective, **path)
-    baseline = op.resample(source, x0=x0, lam=.1, max_iter=500, **path)
+    baseline = op.resample(source, x0=x0, lam=.1, max_iter=500, precision_aware=True, **path)
     disabled = op.resample(source, x0=x0, lam=.1, max_iter=500, precision_aware=False, **path)
     for name in ("cell_data", "cell_ids", "cg_residual_norms", "cg_niters",
                  "n_clipped_low", "n_clipped_high"):
         np.testing.assert_array_equal(getattr(actual, name), getattr(reference, name))
-        np.testing.assert_array_equal(getattr(baseline, name), getattr(disabled, name))
+        np.testing.assert_array_equal(getattr(baseline, name), getattr(actual, name))
+    # False retains the historical requested tolerance, rather than the floor.
+    legacy = op.resample(source, x0=x0, lam=.1, max_iter=500, tol=1e-8, precision_aware=False, **path)
+    np.testing.assert_array_equal(disabled.cell_data, legacy.cell_data)
     np.testing.assert_array_equal(np.isnan(actual.cell_data), np.isnan(reference.cell_data))
     np.testing.assert_allclose(actual.cell_data, reference.cell_data, rtol=2e-5, atol=.002, equal_nan=True)
     assert torch.isnan(actual.cell_data[2]).all()

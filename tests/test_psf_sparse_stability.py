@@ -1,7 +1,7 @@
-"""#94: accuracy references and an explicit, unresolved float32 regression.
+"""#94: accuracy references and the default float32 stability regression.
 
 No assertion requires the old failure to retain any particular huge amplitude.
-The non-strict xfail is backend dependent and must be revisited with the fix.
+The regression checks the precision-aware default against bounded amplitudes.
 """
 from types import SimpleNamespace
 
@@ -70,10 +70,6 @@ def test_explicit_tolerance_is_an_undamped_stability_control(sparse_case):
     np.testing.assert_allclose(result.cell_data, expected, rtol=0, atol=.01)
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="#94: historical precision_aware=False default may diverge after semiconvergence",
-)
 def test_default_float32_reconstruction_is_stable():
     lon, lat, values = issue_94_samples()
     op = PSFResampler(lon, lat, level=18, nest=True, ellipsoid="WGS84",

@@ -260,15 +260,20 @@ _ROW_CLIPS = [
 
 
 @pytest.mark.parametrize("clip", _ROW_CLIPS)
-def test_empty_row_mixed_batch(op, step, clip):
+@pytest.mark.parametrize("precision_aware", [False, True])
+def test_empty_row_mixed_batch(op, step, clip, precision_aware):
     _, _, val = step
     vals = np.stack([val, np.full_like(val, np.nan), val * 0.5])
-    res = op.resample(vals, lam=0.1, clip=clip)
+    res = op.resample(vals, lam=0.1, clip=clip, precision_aware=precision_aware)
     assert np.isnan(res.cell_data[1]).all()
     for i in (0, 2):
-        alone = op.resample(vals[i], lam=0.1, clip=clip)
+        alone = op.resample(vals[i], lam=0.1, clip=clip, precision_aware=precision_aware)
+        # CG uses a batch-wide stopping norm. The float32 precision floor can
+        # stop a batch and a single row one iteration apart; compare at that
+        # numerical scale, while retaining the historical-policy assertion.
+        atol = 32 * torch.finfo(op.dtype).eps * np.max(np.abs(vals[i])) if precision_aware else 1e-6
         np.testing.assert_allclose(
-            res.cell_data[i], alone.cell_data, rtol=1e-5, atol=1e-6, equal_nan=True
+            res.cell_data[i], alone.cell_data, rtol=1e-5, atol=atol, equal_nan=True
         )
     if clip is None:
         assert res.n_clipped_low is None
