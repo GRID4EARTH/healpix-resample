@@ -1511,13 +1511,13 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         Build this operator **without constructor out_cell_ids**, using samples
         from the tile and a sufficiently wide halo. Unlike restricting the
         constructor's unknowns, this keeps halo cells in the forward model and
-        normalizations. All solver options are forwarded to :meth:`resample`;
+        normalizations. All solver options are forwarded to ``resample``;
         no default is changed. Initial guesses must have this operator's K cells.
 
         ``out_cell_ids`` must be a unique 1-D sequence of valid integer IDs in
         this operator's level/indexing scheme. Results preserve the requested
         order and input NumPy/Torch type; dtype, device and batch shape follow
-        :meth:`resample`. IDs absent
+        ``resample``. IDs absent
         from the solved domain have NaN data and zero coverage; no fallback is
         performed. The operator and its cached matrices are not modified.
 

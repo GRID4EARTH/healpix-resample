@@ -64,7 +64,7 @@ workflow.
    healpix_resample.subset_for_parent_cell
 
 PSF solve-then-crop
-~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~
 
 For PSF inversion, retain the local solve halo and select output cells only
 after the solve. Constructor ``out_cell_ids`` instead restricts the unknowns.
