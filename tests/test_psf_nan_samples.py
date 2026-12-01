@@ -151,11 +151,13 @@ def base_cls():
     [dict(lam=0.1), dict(lam=0.1, jacobi=True), dict(lam=0.1, conservative=True),
      dict(lam=0.1, clip=(0.0, None)), dict(lam=0.0)],
 )
-def test_input_without_nan_is_bit_for_bit_the_reference(op, base_cls, samples, kwargs):
+def test_legacy_stopping_without_nan_is_bit_for_bit_the_reference(op, base_cls, samples, kwargs):
     base_op = base_cls(*_lonlat(*samples), **_KW)
     v = _field(samples, np.zeros(N * N, dtype=bool))
     for val in (v, np.stack([v, v[::-1].copy()])):    # one row, and a batch
-        new = op.resample(val, **kwargs)
+        # The default stopping policy intentionally changed for #94. The
+        # explicit False path remains the bitwise historical compatibility API.
+        new = op.resample(val, precision_aware=False, **kwargs)
         old = base_op.resample(val, **kwargs)
         np.testing.assert_array_equal(new.cell_data, old.cell_data)
         assert int(new.cg_niters) == int(old.cg_niters)

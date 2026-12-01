@@ -24,6 +24,10 @@ import numpy as np
 import torch
 
 from healpix_resample._bounds import _clip_bounds
+from healpix_resample._convergence import (
+    PSFConvergenceWarning as PSFConvergenceWarning,
+    PSFConvergenceMonitor, cg_convergence, bounded_convergence,
+)
 from healpix_resample.base import ResampleResults, T_Array, estimate_pixel_area
 from healpix_resample.knn import KNeighborsResampler, _safe_normalize, _sigma_level_m, _lonlat_to_xyz
 
@@ -111,6 +115,8 @@ def conjugate_gradient(
     verbose: bool = True,
     weight: Optional[torch.Tensor] = None,
     preconditioner: Optional[torch.Tensor] = None,
+    diagnostics: bool = False,
+    roundoff_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
     """
     Solve A x = b with Conjugate Gradient, using only matvec A_mv(v).
@@ -121,6 +127,10 @@ def conjugate_gradient(
     Conjugate Gradient's guarantees; it stops on the same weighted residual
     ``tol * |b|``. Without it, the iteration is the plain one, unchanged.
     No autograd (uses torch.no_grad).
+
+    ``diagnostics=True`` adds read-only fresh-residual assessment to ``info``;
+    it never changes the iterate or emits a warning here. ``roundoff_scale``
+    optionally accounts for cancellation in the caller's RHS formation.
 
     ``A_mv`` (as built by :func:`least_squares_cg` for :class:`PSFResampler`) is
     self-adjoint and positive-definite with respect to the *weighted* inner
@@ -134,7 +144,7 @@ def conjugate_gradient(
 
     Returns:
         x: solution
-        info: dict with residual norms history, iterations
+        info: dict with residual history, iterations and optional convergence assessment
     """
     def _wdot(u: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         # <u, v>_weight = sum_k u_k v_k weight_k, reduced over the last (K) axis, kept per batch row
@@ -154,16 +164,25 @@ def conjugate_gradient(
     rz_old = rs_old if preconditioner is None else _wdot(r, z)
 
     b_norm = torch.sqrt(torch.sum(_wdot(b, b)))
+    bad_curvature = torch.zeros_like(rs_old, dtype=torch.bool)
     if b_norm == 0:
-        return x, {"residual_norms": b.new_zeros((1, *rs_old.shape)),
-                   "niters": torch.tensor(0, device=b.device)}
+        info = {"residual_norms": b.new_zeros((1, *rs_old.shape)),
+                "niters": torch.tensor(0, device=b.device)}
+        if diagnostics:
+            info["convergence"] = cg_convergence(A_mv, b, x, info["residual_norms"], weight,
+                                                 tol, 0, max_iter, "zero_rhs", bad_curvature, roundoff_scale)
+        return x, info
 
     residual_norms = [torch.sqrt(rs_old)]
+    stop_reason = "iteration_limit"
 
     for k in range(max_iter):
         Ap = A_mv(p)
         denom = _wdot(p, Ap)
+        if diagnostics:
+            bad_curvature |= (denom <= 0) & (rs_old > 0)
         if torch.max(denom.abs()) < 1e-30:
+            stop_reason = "breakdown"
             break  # breakdown (shouldn't happen for SPD unless numerical issues)
 
         # A batch row can have nothing left to solve while the others still
@@ -182,6 +201,7 @@ def conjugate_gradient(
         # stopping criterion: relative residual (in the same weighted norm as rs_new)
         if torch.max(torch.sqrt(rs_new)) <= tol * b_norm:
             rs_old = rs_new
+            stop_reason = "converged"
             break
 
         if preconditioner is None:
@@ -203,6 +223,10 @@ def conjugate_gradient(
         "residual_norms": torch.stack(residual_norms),
         "niters": torch.tensor(len(residual_norms) - 1, device=b.device),
     }
+    if diagnostics:
+        info["convergence"] = cg_convergence(A_mv, b, x, info["residual_norms"], weight,
+                                             tol, len(residual_norms) - 1, max_iter,
+                                             stop_reason, bad_curvature, roundoff_scale)
     if verbose:
         print('Final Itt %d : %.4g'%(k, float(rs_old.max())))
     return x, info
@@ -229,6 +253,7 @@ def least_squares_cg(M,
         MT_t: Optional[torch.Tensor] = None,
         preconditioner: Optional[torch.Tensor] = None,
         mask: Optional[torch.Tensor] = None,
+        diagnostics: bool = False,
         ):
     """
     Solve for delta in a damped least-squares problem without forming dense matrices.
@@ -277,14 +302,17 @@ def least_squares_cg(M,
     """
 
     # b = M^T y
-    b = _rmatmul(_masked(y - _rmatmul(x_ref, MT, MT_t), mask), M, M_t)
+    projected = _rmatmul(x_ref, MT, MT_t)
+    b = _rmatmul(_masked(y - projected, mask), M, M_t)
+    roundoff_scale = (_rmatmul(_masked(y.abs() + projected.abs(), mask), M, M_t)
+                      if diagnostics else None)
     def A_mv(v: torch.Tensor) -> torch.Tensor:
         # (M^T M + damp I) v
         return _rmatmul(_masked(_rmatmul(v, MT, MT_t), mask), M, M_t) + damp * v
 
     x, info = conjugate_gradient(
         A_mv=A_mv, b=b, x0=x0, max_iter=max_iter, tol=tol, verbose=verbose, weight=weight,
-        preconditioner=preconditioner,
+        preconditioner=preconditioner, diagnostics=diagnostics, roundoff_scale=roundoff_scale,
     )
     return x, info
 
@@ -307,6 +335,7 @@ def bounded_least_squares_cg(M,
         MT_t: Optional[torch.Tensor] = None,
         preconditioner: Optional[torch.Tensor] = None,
         mask: Optional[torch.Tensor] = None,
+        diagnostics: bool = False,
         ):
     """
     Same damped weighted least-squares problem as ``least_squares_cg``,
@@ -351,7 +380,10 @@ def bounded_least_squares_cg(M,
         ``niters`` (their total), ``n_outer`` and the final ``at_lower`` /
         ``at_upper`` masks (B, K) of the cells held at a bound.
     """
-    b = _rmatmul(_masked(y - _rmatmul(x_ref, MT, MT_t), mask), M, M_t)
+    projected = _rmatmul(x_ref, MT, MT_t)
+    b = _rmatmul(_masked(y - projected, mask), M, M_t)
+    roundoff_scale = (_rmatmul(_masked(y.abs() + projected.abs(), mask), M, M_t)
+                      if diagnostics else None)
 
     def A_mv(v: torch.Tensor) -> torch.Tensor:
         return _rmatmul(_masked(_rmatmul(v, MT, MT_t), mask), M, M_t) + damp * v
@@ -374,10 +406,12 @@ def bounded_least_squares_cg(M,
     kkt_tol = eps * b.abs().amax(dim=-1, keepdim=True)
 
     residual_norms = []
+    cg_diagnostics = []
     niters = torch.tensor(0, device=b.device)
     n_outer = 0
     for n_outer in range(1, max_outer + 1):
-        r = b - A_mv(x)
+        ax = A_mv(x)
+        r = b - ax
         at_lower = (x <= lower) & (r <= kkt_tol)
         at_upper = (x >= upper) & (r >= -kkt_tol)
         free = ~(at_lower | at_upper)
@@ -388,8 +422,11 @@ def bounded_least_squares_cg(M,
 
         d, info = conjugate_gradient(
             A_mv=A_free, b=free_f * r, max_iter=max_iter, tol=tol,
-            verbose=verbose, weight=weight, preconditioner=preconditioner,
+            verbose=verbose, weight=weight, preconditioner=preconditioner, diagnostics=diagnostics,
+            roundoff_scale=free_f * (roundoff_scale + ax.abs()) if diagnostics else None,
         )
+        if diagnostics:
+            cg_diagnostics.append(info["convergence"])
         residual_norms.append(info["residual_norms"].reshape(-1, b.shape[0]))
         niters = niters + info["niters"]
 
@@ -415,6 +452,10 @@ def bounded_least_squares_cg(M,
         "at_lower": (x <= lower) & (r <= kkt_tol),
         "at_upper": (x >= upper) & (r >= -kkt_tol),
     }
+    if diagnostics:
+        info["cg_diagnostics"] = cg_diagnostics
+        info["bounded_convergence"] = bounded_convergence(b, x, r, lower, upper,
+                                                          kkt_tol, n_outer, max_outer, roundoff_scale)
     return x, info
 
 
@@ -985,7 +1026,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         jacobi: bool = False,
         min_valid_weight: float = 0.5,
         return_coverage: bool = False,
-        precision_aware: bool = False,
+        precision_aware: bool = True,
     ) -> ResampleResults[T_Array]:
         """Estimate the HEALPix field from unstructured samples.
 
@@ -993,12 +1034,12 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             val: (B,N) or (N,) values at lon/lat sample points
             lam: Tikhonov regularization strength (damping) used in CG
             max_iter, tol: CG parameters
-            precision_aware: opt in to a PSF-only precision-aware stopping
+            precision_aware: enable PSF-only precision-aware stopping
                 threshold. Uses ``max(tol, 10 * torch.finfo(self.dtype).eps)``
                 for every PSF CG subsolve, including bounded and conservation
                 solves. A requested tolerance below this floor is raised.
-                False by default: historical stopping behavior is preserved.
-                Does not change lam, clip, the shared CG implementation or
+                True by default; False restores historical stopping.
+                Does not change lam, clip, CG updates or
                 the output dtype. This threshold is not an accuracy guarantee.
             jacobi: precondition the Conjugate Gradient with the inverse
                 diagonal of its operator (``MT M + lam``, see
@@ -1055,6 +1096,16 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         UnderdeterminedPSFWarning. This structural count check does not detect
         every ill-conditioned system and does not change the solution. Choose
         damping or physical bounds explicitly for sparse inputs.
+
+        Numerical convergence
+        ---------------------
+        PSFConvergenceWarning aggregates failed fresh-residual checks, CG
+        breakdown/nonfinite arithmetic, and failed bounded KKT/conservation
+        checks once per call, with original batch row IDs and solve budgets.
+        Checks allow scale-dependent roundoff and do not alter iterates.
+        Successful convergence on the last iteration is not a failure.
+        Expected missing-data NaNs are excluded. Diagnostics add a fresh
+        operator product per CG subsolve and do not certify physical validity.
 
         Bounded fit
         -----------
@@ -1287,6 +1338,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         cg_residual_norms = torch.full((1, B), float("nan"), device=self.device, dtype=self.dtype)
         cg_niters = torch.tensor(0, device=self.device)
         n_clipped_low = n_clipped_high = None
+        convergence = PSFConvergenceMonitor(tol, solve_tol, max_iter, max_outer)
         if clip is not None:
             _clip_bounds(clip, y, valid)  # validate the argument even if no row has data
             if int(max_outer) < 1:
@@ -1320,7 +1372,9 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     MT_t=MT_t,
                     preconditioner=pinv,
                     mask=mask_sel,
+                    diagnostics=True,
                 )
+                convergence.add(info, "fit", sel)
             else:
                 # bounds on hval, per row (S,1), turned into bounds on delta (S,K)
                 lo_sel, hi_sel = _clip_bounds(clip, y[sel], valid[sel])
@@ -1342,7 +1396,9 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     MT_t=MT_t,
                     preconditioner=pinv,
                     mask=mask_sel,
+                    diagnostics=True,
                 )
+                convergence.add(info, "bounded_fit", sel)
                 held_lo, held_hi = info["at_lower"], info["at_upper"]
 
             hval[sel] = delta + x_ref_sel
@@ -1390,6 +1446,9 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 def _Hmv(v: torch.Tensor) -> torch.Tensor:
                     return _rmatmul(_masked(_rmatmul(v, MT_op, MT_t), mask_sel), M_op, M_t) + float(lam) * v
 
+                def _magnitude(values):
+                    return values.abs().sum(dim=-1, keepdim=True) if live_f is None else (values.abs() * live_f).sum(dim=-1, keepdim=True)
+
                 dxinv_c = (1.0 / self.cell_weight).unsqueeze(0)  # (1,K) = Dx^-1 @ 1_K
                 if live_f is not None:
                     # the masked operator is one per row, and the cells that
@@ -1397,10 +1456,12 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     # out of the range of H when lam = 0) are left out
                     dxinv_c = dxinv_c * live_f                                              # (S,K)
                 if clip is None:
-                    w, _ = conjugate_gradient(
+                    needs_correction = convergence.needs_constraint(_lsum(hval[sel]), F_target, _magnitude(hval[sel]))
+                    w, correction_info = conjugate_gradient(
                         A_mv=_Hmv, b=dxinv_c, max_iter=max_iter, tol=solve_tol,
-                        verbose=False, weight=self.cell_weight,
+                        verbose=False, weight=self.cell_weight, diagnostics=True,
                     )                                                                      # (1,K)
+                    convergence.add(correction_info, "conservation", sel, needs_correction)
 
                     mu = (F_target - _lsum(hval[sel])) / _lsum(w)                            # (S,1)
                     hval[sel] = hval[sel] + mu * w                                          # (S,K)
@@ -1413,15 +1474,17 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     # practice a few.
                     base = hval[sel]
                     for _ in range(self.K + 1):
+                        needs_correction = convergence.needs_constraint(_lsum(base), F_target, _magnitude(base))
                         free_f = (~(held_lo | held_hi)).to(self.dtype)
 
                         def _Hfree(v: torch.Tensor) -> torch.Tensor:
                             return free_f * _Hmv(free_f * v)
 
-                        w, _ = conjugate_gradient(
+                        w, correction_info = conjugate_gradient(
                             A_mv=_Hfree, b=free_f * dxinv_c, max_iter=max_iter, tol=solve_tol,
-                            verbose=False, weight=self.cell_weight,
+                            verbose=False, weight=self.cell_weight, diagnostics=True,
                         )                                                                  # (S,K)
+                        convergence.add(correction_info, "bounded_conservation", sel, needs_correction)
                         w_sum = _lsum(w)
                         gap = F_target - _lsum(base)
                         mu = torch.where(w_sum != 0, gap / torch.where(w_sum != 0, w_sum, 1.0), 0.0)
@@ -1434,6 +1497,8 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                         held_hi = held_hi | above
                         base = torch.where(below, lo_sel, torch.where(above, hi_sel, base))
                     hval[sel] = cand
+
+                convergence.constraint(_lsum(hval[sel]), F_target, _magnitude(hval[sel]), sel)
 
             if clip is not None:
                 # remove the rounding of x_ref + (bound - x_ref)
@@ -1448,6 +1513,10 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     held_hi = held_hi & ~low_valid[sel]
                 n_clipped_low[sel] = held_lo.sum(dim=-1)
                 n_clipped_high[sel] = held_hi.sum(dim=-1)
+
+            convergence.field(hval[sel], sel)
+
+        convergence.warn()
 
         if low_valid is not None:
             hval[low_valid] = float("nan")

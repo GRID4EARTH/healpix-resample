@@ -1,4 +1,4 @@
-"""Reproduce #94 without changing PSF defaults, operators or stopping rules.
+"""Compare #94 under the current PSF default and explicit historical stopping.
 
 Run with ``python -m healpix_resample.diagnostics.psf_sparse_stability``.
 The optional dense reference is for this small diagnostic only, not a proposed
@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from healpix_resample import PSFResampler
-from healpix_resample.psf import UnderdeterminedPSFWarning, _rmatmul
+from healpix_resample.psf import PSFConvergenceWarning, UnderdeterminedPSFWarning, _rmatmul
 
 
 def issue_94_samples():
@@ -110,7 +110,8 @@ def measure_case(op, values, name, *, precision_stop=False, **options):
     """Measure a public solve or the explicit diagnostic experiment."""
     default_tol = inspect.signature(PSFResampler.resample).parameters["tol"].default
     requested_tol = options.get("tol", default_tol)
-    precision_aware = precision_stop or options.get("precision_aware", False)
+    default_policy = inspect.signature(PSFResampler.resample).parameters["precision_aware"].default
+    precision_aware = precision_stop or options.get("precision_aware", default_policy)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UnderdeterminedPSFWarning)
         result = (experimental_precision_resample(op, values, **options) if precision_stop
@@ -156,6 +157,8 @@ def measure_case(op, values, name, *, precision_stop=False, **options):
             if options.get("clip") is None and not options.get("conservative") else None),
         "underdetermined_warning": any(
             isinstance(w.message, UnderdeterminedPSFWarning) for w in caught),
+        "convergence_warnings": [str(w.message) for w in caught
+                                 if isinstance(w.message, PSFConvergenceWarning)],
     }
 
 
@@ -166,6 +169,7 @@ def run_diagnostic(include_dense=False, precision_stop_experiment=False):
         op = PSFResampler(lon, lat, level=18, nest=True, ellipsoid="WGS84",
                           device="cpu", dtype=dtype, verbose=False)
         cases = [measure_case(op, values, "defaults"),
+                 measure_case(op, values, "legacy stopping", precision_aware=False),
                  measure_case(op, values, "explicit damping", lam=1e-3),
                  measure_case(op, values, "explicit input bounds", clip=("input", "input")),
                  measure_case(op, values, "explicit tolerance", tol=1e-6)]
@@ -180,7 +184,7 @@ def run_diagnostic(include_dense=False, precision_stop_experiment=False):
             ):
                 if options:
                     cases.append(measure_case(op, values, name.replace("precision stop", "baseline"),
-                                              **options))
+                                              precision_aware=False, **options))
                 cases.append(measure_case(op, values, name, precision_stop=True, **options))
             sweep += [measure_case(op, values, f"precision stop iteration cap {n}",
                                   precision_stop=True, max_iter=n)
@@ -216,8 +220,8 @@ def run_diagnostic(include_dense=False, precision_stop_experiment=False):
         "measurements": measurements,
         "limitations": [
             "One synthetic CPU geometry; no real-swath or GPU accuracy claim.",
-            "Default behavior and warning trigger are unchanged; precision-aware stopping requires explicit PSF opt-in.",
-            "precision_aware=True raises below-floor requests; no automatic enablement or universal accuracy guarantee.",
+            "precision_aware=True is the default; explicit False retains historical stopping.",
+            "The stopping floor and convergence warnings do not certify scientific validity.",
             "Small observation residual does not prove a unique or accurate field.",
             "Bounds constrain the fit; the reported last CG subsolve is not a KKT certificate.",
             "Dense SVD references the stored operators in float64, not an exact-arithmetic model.",

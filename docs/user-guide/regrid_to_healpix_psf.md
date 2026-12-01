@@ -255,7 +255,7 @@ PSFResampler(
 
 ## Methods
 
-### `resample(val, lam=0.0, max_iter=100, tol=1e-8, x0=None, return_info=False, conservative=False, clip=None, max_outer=10, precision_aware=False)`
+### `resample(val, lam=0.0, max_iter=100, tol=1e-8, x0=None, return_info=False, conservative=False, clip=None, max_outer=10, precision_aware=True)`
 
 Estimate a HEALPix field from samples.
 
@@ -266,7 +266,7 @@ Estimate a HEALPix field from samples.
   - `conservative`: apply the exact minimum-distortion flux-conservation correction (see above)
   - `clip`: `None` or `(lo, hi)`, hard bounds imposed inside the fit (see "Bounded fit" above)
   - `max_outer`: maximum number of passes of the bounded fit
-  - `precision_aware`: opt in to a dtype-dependent CG tolerance floor; disabled by default (see below)
+  - `precision_aware`: use a dtype-dependent CG tolerance floor; enabled by default (see below)
 - **Output**: a `ResampleResults` with `cell_data` (`hval`, shape `(K,)` or `(B, K)`), `cell_ids`,
   CG diagnostics (`cg_residual_norms`, `cg_niters`) and, with `clip`, the number of cells held at
   each bound (`n_clipped_low`, `n_clipped_high`)
@@ -384,7 +384,7 @@ python -m healpix_resample.diagnostics.psf_sparse_stability \
 The command runs on CPU with one Torch thread and writes versions, float32/64
 measurements, explicit damping/bounds/tolerance controls, and an iteration sweep.
 The optional dense SVD is a small-problem reference, not a production solver.
-On the recorded Windows CPU run, default float32 CG first approaches a good
+On the original Windows CPU run, historical float32 CG first approaches a good
 solution and then diverges; float64 and explicitly selected stabilization options
 behave differently. Exact amplitudes and iteration counts depend on the backend.
 
@@ -396,19 +396,18 @@ also evaluates observation RMSE in float64 using the stored operator. A small
 observation residual does not prove a unique or scientifically accurate field;
 staying within bounds does not prove a good fit either.
 
-The historical stopping rule remains the default. The explicit option below
-addresses the reproduced float32 divergence without changing default damping
-or bounds. It is not a general solution to underdetermined reconstruction;
-#94 remains open.
+Precision-aware stopping now addresses this reproduced default float32 divergence.
+It does not resolve underdetermination or certify scientifically meaningful output.
+Issue #94 remains open for review and broader validation.
 
-### Precision-aware stopping (explicit PSF option)
+### Precision-aware stopping (PSF default)
 
 ```python
-result = op.resample(values, precision_aware=True)
+result = op.resample(values)  # precision_aware=True
+legacy = op.resample(values, precision_aware=False)  # historical stopping
 ```
 
-`precision_aware=False` by default preserves the historical stopping rule.
-With `True`, PSF uses
+`precision_aware=True` is the default. PSF uses
 `effective_tol = max(tol, 10 * torch.finfo(op.dtype).eps)` for every CG subsolve,
 including bounded fits and conservation corrections. This uses the **operator's
 solver dtype**, even if the input has a different dtype. For float32, the floor
@@ -416,16 +415,15 @@ is about `1.192e-6`; for float64, about `2.220e-15`.
 
 An explicitly requested `tol` below this floor is raised when the option is
 enabled; a request above it is preserved. To honor a tighter requested threshold
-without the floor, leave `precision_aware=False`. The enabled option requires a
+without the floor, explicitly pass `precision_aware=False`. The enabled option requires a
 finite, nonnegative numeric tolerance. `precision_aware` must be a boolean.
 For example, `tol=1e-8` is raised in float32 but unchanged in float64.
 
 The option changes stopping only. It leaves `lam=0`, `clip=None`, output dtype,
-and the shared CG implementation unchanged. The sparse-input warning still
+and CG updates unchanged. The sparse-input warning still
 applies because precision-aware stopping does not make the inverse unique.
 The threshold is a practical numerical policy, not an accuracy guarantee or
-a condition-number estimate. It does not add convergence/breakdown reporting,
-and real-swath/noise and GPU validation remain outstanding.
+a condition-number estimate. Real-swath/noise and GPU validation remain outstanding.
 
 Compare the enabled option against historical stopping:
 
@@ -446,6 +444,44 @@ The multiplier 10 is experimental, not a universal accuracy guarantee. In
 particular, conservative mode can legitimately return larger fields: the dense
 constrained reference for this fixture also reaches about 5,217. The report's
 `cg_iterations` is the public main-fit count, not a count of the additional
-conservation subsolves. Enabling this policy automatically by default would
-require a separate decision.
+conservation subsolves. This default change was explicitly approved; use
+`precision_aware=False` when reproducing historical stopping behavior.
 
+
+### Convergence warnings
+
+Every public PSF call checks numerical convergence, including when
+`return_info=False` or `precision_aware=False`. A single aggregate
+`PSFConvergenceWarning` identifies failed stages, original zero-based batch row
+indices, requested/effective tolerances, iteration budgets, residuals and limits:
+
+```python
+from healpix_resample.psf import PSFConvergenceWarning
+```
+
+CG diagnostics recompute the residual with one fresh operator product per
+subsolve. Acceptance uses the effective relative tolerance plus a scale-dependent
+`32 * eps` roundoff allowance from the right-hand side and operator product.
+Fits also account for cancellation while forming the right-hand side around the
+reference field. Reaching `max_iter` is reported only if that check fails;
+convergence on the last allowed iteration is accepted. Failed checks distinguish
+iteration exhaustion, zero/negative-curvature breakdown and nonfinite arithmetic.
+Sustained deterioration is flagged when all final three recursive residuals are
+more than ten times the best recorded residual **and** the fresh check fails.
+A transient residual increase alone is normal for CG and does not trigger it.
+
+Bounded fits additionally check feasibility and the projected gradient/KKT
+conditions, rather than demanding a zero unconstrained gradient at an active
+bound. Exhausting `max_outer` only warns when the final check fails. Conservation
+subsolves and the final constraint are checked separately; an auxiliary direction
+is not flagged for a row whose correction is already unnecessary within the
+roundoff allowance. A failed inner solve can still be reported even if a later
+bounded pass succeeds. Zero rows and intentional missing-data output NaNs do not
+count as convergence failures.
+
+Diagnostics add operator products and CPU synchronization, especially on GPU.
+They do not retry, damp, clip, replace a result, or change solver iterates. Standard
+Python warning filters apply. The existing `UnderdeterminedPSFWarning` remains a
+separate structural warning. Neither warning detection nor a successful numerical
+solve can determine whether a PSF setup or a reconstructed field is physically
+valid.
