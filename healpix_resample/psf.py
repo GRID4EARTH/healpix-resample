@@ -984,6 +984,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         jacobi: bool = False,
         min_valid_weight: float = 0.5,
         return_coverage: bool = False,
+        precision_aware: bool = False,
     ) -> ResampleResults[T_Array]:
         """Estimate the HEALPix field from unstructured samples.
 
@@ -991,6 +992,13 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             val: (B,N) or (N,) values at lon/lat sample points
             lam: Tikhonov regularization strength (damping) used in CG
             max_iter, tol: CG parameters
+            precision_aware: opt in to a PSF-only precision-aware stopping
+                threshold. Uses ``max(tol, 10 * torch.finfo(self.dtype).eps)``
+                for every PSF CG subsolve, including bounded and conservation
+                solves. A requested tolerance below this floor is raised.
+                False by default: historical stopping behavior is preserved.
+                Does not change lam, clip, the shared CG implementation or
+                the output dtype. This threshold is not an accuracy guarantee.
             jacobi: precondition the Conjugate Gradient with the inverse
                 diagonal of its operator (``MT M + lam``, see
                 `_cg_diagonal`): fewer iterations to the same ``tol``
@@ -1188,6 +1196,14 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             hval: (B,K) or (K,)
             (optional) info: CG information dict
         """
+        if not isinstance(precision_aware, bool):
+            raise ValueError("precision_aware must be a boolean")
+        solve_tol = tol
+        if precision_aware:
+            if (isinstance(tol, bool) or not isinstance(tol, numbers.Real)
+                    or not math.isfinite(float(tol)) or tol < 0):
+                raise ValueError("precision-aware tolerance must be finite and nonnegative")
+            solve_tol = max(float(tol), 10 * torch.finfo(self.dtype).eps)
         if (
             isinstance(min_valid_weight, bool)
             or not isinstance(min_valid_weight, numbers.Real)
@@ -1295,7 +1311,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     x_ref=x_ref_sel,
                     x0=x0_sel,
                     max_iter=max_iter,
-                    tol=tol,
+                    tol=solve_tol,
                     damp=float(lam),
                     verbose=self.verbose,
                     weight=self.cell_weight,
@@ -1316,7 +1332,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     lower=lo_sel - x_ref_sel,
                     upper=hi_sel - x_ref_sel,
                     max_iter=max_iter,
-                    tol=tol,
+                    tol=solve_tol,
                     damp=float(lam),
                     max_outer=max_outer,
                     verbose=self.verbose,
@@ -1381,7 +1397,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     dxinv_c = dxinv_c * live_f                                              # (S,K)
                 if clip is None:
                     w, _ = conjugate_gradient(
-                        A_mv=_Hmv, b=dxinv_c, max_iter=max_iter, tol=tol,
+                        A_mv=_Hmv, b=dxinv_c, max_iter=max_iter, tol=solve_tol,
                         verbose=False, weight=self.cell_weight,
                     )                                                                      # (1,K)
 
@@ -1402,7 +1418,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                             return free_f * _Hmv(free_f * v)
 
                         w, _ = conjugate_gradient(
-                            A_mv=_Hfree, b=free_f * dxinv_c, max_iter=max_iter, tol=tol,
+                            A_mv=_Hfree, b=free_f * dxinv_c, max_iter=max_iter, tol=solve_tol,
                             verbose=False, weight=self.cell_weight,
                         )                                                                  # (S,K)
                         w_sum = _lsum(w)
