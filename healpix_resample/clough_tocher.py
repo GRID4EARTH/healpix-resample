@@ -58,6 +58,10 @@ Design decisions (do not re-litigate here -- see the planning doc):
   `planning/04_parent_cell_subsetting.md`'s `subset_for_parent_cell` is the
   natural way to apply this resampler to a large dataset one local patch at
   a time.
+  Source longitudes are first normalized to [0, 360) for projection and
+  candidate lookup. This avoids convention-dependent trigonometric roundoff
+  selecting different near-tied Delaunay diagonals on regular grids; the
+  projection is still centered on the sample set's mean XYZ direction.
 - **Output validity = inside the convex hull of the triangulation.** Like
   `scipy.interpolate.griddata`, Clough-Tocher does not extrapolate: a
   candidate HEALPix cell is only kept in ``self.cell_ids`` if its projected
@@ -750,6 +754,13 @@ class CloughTocherResampler:
         self.N = int(lon_np.size)
         if self.N < 3:
             raise ValueError("CloughTocherResampler needs at least 3 samples to triangulate.")
+
+        # Use one longitude representative before both projection and candidate
+        # lookup. Trigonometric argument-reduction roundoff between -epsilon
+        # and 360-epsilon can flip near-tied Delaunay diagonals on regular grids
+        # and materially change the cubic field. This is not a map recentering:
+        # the gnomonic frame still comes from the mean XYZ direction below.
+        lon_np = np.remainder(lon_np, 360.0)
 
         # ---- 1. local gnomonic projection -----------------------------
         t, east, north = _gnomonic_tangent_frame(lon_np, lat_np)

@@ -53,6 +53,45 @@ package.
 
 ---
 
+## Longitude conventions and the zero meridian
+
+Source longitudes are normalized internally to `[0, 360)` **before both** the
+XYZ/gnomonic projection and HEALPix candidate lookup. Input arrays are not
+modified. This is a common numerical representation, not a recentering of the
+map: the tangent frame still comes from the sample set's mean XYZ direction.
+
+Without normalization, `-epsilon` and `360-epsilon` can produce slightly
+different Cartesian coordinates through trigonometric argument reduction.
+On regular grids with near-tied Delaunay diagonals, nanometre-scale projection
+changes can select different triangles and materially change the cubic field.
+Irregular, jittered test grids may not expose this. The regression suite therefore
+includes regular grids, synthetic coastline-like subsets, both longitude
+conventions and exact `0/360` and `-180/180` aliases.
+
+The recorded 12x12 equatorial regular-grid fixture has an unsigned/signed output
+difference of about `0.2604` before normalization for positive input values in
+`[0.01, 1]`. It has identical geometry, triangles, weights and output after the
+fix. Tests also inspect triangles crossing zero: they have local edges and
+positive projected area, rather than a spurious 359-degree edge.
+
+The exact baseline topology depends on floating-point behavior and Qhull version.
+The invariant is that identical normalized coordinates use the same construction;
+no random jitter, coordinate rounding or arbitrary diagonal choice is introduced.
+Keep source coordinates in adequate precision: normalization cannot restore bits
+already lost by converting wrapped coordinates to float32.
+
+This remains a regional/local interpolator. Normalization does not remove the
+gnomonic hemisphere restriction or implement a global spherical triangulation.
+It also does not enforce positivity: ordinary cubic overshoot can remain, and
+optional `clip` bounds retain their existing meaning. Reproducing the original
+#114 scene still requires its exact data and configuration.
+
+Reproduce the geometry and forward/reverse invariance checks with:
+
+```bash
+pytest tests/test_clough_tocher_seam.py tests/test_clough_tocher_longitudes.py -q
+```
+
 ## Class hierarchy and construction
 
 `CloughTocherResampler` does **not** subclass `KNeighborsResampler` — that base class's KNN/Gaussian-

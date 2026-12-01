@@ -1,0 +1,165 @@
+{
+  "baseline_commit": "eda53d7e99f5918a4dd782867207772bbcacba3d",
+  "change": "Normalize source longitude to [0,360) before projection and candidate lookup",
+  "dtype": "float64",
+  "ellipsoid": "sphere",
+  "torch_threads": 1,
+  "versions": {
+    "torch": "2.15.0+cpu",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "healpix-geo": "0.5.0"
+  },
+  "cases": [
+    {
+      "center": 0.0,
+      "latitude": 0.0,
+      "pattern": "regular",
+      "samples": 144,
+      "baseline": {
+        "triangles_signed": 262,
+        "triangles_unsigned": 262,
+        "triangle_symmetric_difference": 48,
+        "projection_max_difference_m": 4.998582880944014e-09,
+        "cell_ids_equal": true,
+        "common_cells": 50,
+        "forward_max_difference": 0.26039724353472565
+      },
+      "normalized": {
+        "triangles_signed": 262,
+        "triangles_unsigned": 262,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 0.0,
+        "cell_ids_equal": true,
+        "common_cells": 50,
+        "forward_max_difference": 0.0
+      }
+    },
+    {
+      "center": 0.0,
+      "latitude": 50.5,
+      "pattern": "regular",
+      "samples": 144,
+      "baseline": {
+        "triangles_signed": 252,
+        "triangles_unsigned": 252,
+        "triangle_symmetric_difference": 8,
+        "projection_max_difference_m": 3.192326403222978e-09,
+        "cell_ids_equal": true,
+        "common_cells": 32,
+        "forward_max_difference": 0.0004590008814488733
+      },
+      "normalized": {
+        "triangles_signed": 252,
+        "triangles_unsigned": 252,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 0.0,
+        "cell_ids_equal": true,
+        "common_cells": 32,
+        "forward_max_difference": 0.0
+      }
+    },
+    {
+      "center": 0.0,
+      "latitude": 50.5,
+      "pattern": "jittered",
+      "samples": 144,
+      "baseline": {
+        "triangles_signed": 270,
+        "triangles_unsigned": 270,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 3.8089638110250235e-09,
+        "cell_ids_equal": true,
+        "common_cells": 32,
+        "forward_max_difference": 4.275468867831478e-13
+      },
+      "normalized": {
+        "triangles_signed": 270,
+        "triangles_unsigned": 270,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 0.0,
+        "cell_ids_equal": true,
+        "common_cells": 32,
+        "forward_max_difference": 0.0
+      }
+    },
+    {
+      "center": 0.0,
+      "latitude": 50.5,
+      "pattern": "coastal",
+      "samples": 119,
+      "baseline": {
+        "triangles_signed": 206,
+        "triangles_unsigned": 206,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 3.3014657674357295e-09,
+        "cell_ids_equal": true,
+        "common_cells": 28,
+        "forward_max_difference": 7.519540545786185e-13
+      },
+      "normalized": {
+        "triangles_signed": 206,
+        "triangles_unsigned": 206,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 0.0,
+        "cell_ids_equal": true,
+        "common_cells": 28,
+        "forward_max_difference": 0.0
+      }
+    },
+    {
+      "center": 180.0,
+      "latitude": 50.5,
+      "pattern": "regular",
+      "samples": 144,
+      "baseline": {
+        "triangles_signed": 252,
+        "triangles_unsigned": 252,
+        "triangle_symmetric_difference": 28,
+        "projection_max_difference_m": 1.0086296242661774e-09,
+        "cell_ids_equal": true,
+        "common_cells": 32,
+        "forward_max_difference": 0.0007639159332725742
+      },
+      "normalized": {
+        "triangles_signed": 252,
+        "triangles_unsigned": 252,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 0.0,
+        "cell_ids_equal": true,
+        "common_cells": 32,
+        "forward_max_difference": 0.0
+      }
+    },
+    {
+      "center": 20.0,
+      "latitude": 50.5,
+      "pattern": "regular",
+      "samples": 144,
+      "baseline": {
+        "triangles_signed": 266,
+        "triangles_unsigned": 266,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 0.0,
+        "cell_ids_equal": true,
+        "common_cells": 30,
+        "forward_max_difference": 0.0
+      },
+      "normalized": {
+        "triangles_signed": 266,
+        "triangles_unsigned": 266,
+        "triangle_symmetric_difference": 0,
+        "projection_max_difference_m": 0.0,
+        "cell_ids_equal": true,
+        "common_cells": 30,
+        "forward_max_difference": 0.0
+      }
+    }
+  ],
+  "limitations": [
+    "Synthetic local fixtures, not the original issue scene.",
+    "Near-tied Delaunay topology and baseline differences depend on backend/version.",
+    "Canonicalization does not recover coordinate precision lost before construction.",
+    "No global spherical interpolator or positivity guarantee is introduced."
+  ]
+}
