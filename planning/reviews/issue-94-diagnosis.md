@@ -3,9 +3,10 @@
 ## Scope
 
 Baseline: main `7bbf671dd8bde3f7cba824a24a41286ea74d8280`.
-No production solver, operator, warning trigger, result field or default changes.
-In particular `lam=0`, `clip=None`, `tol=1e-8`, and `max_iter=100` remain intact.
-Issue #94 must remain open. No merge is authorized.
+The original diagnosis changed no solver or defaults. The user subsequently
+authorized a PSF-only experiment and then the explicit `precision_aware` option,
+disabled by default. `lam=0`, `clip=None`, `tol=1e-8`, and `max_iter=100` remain
+intact. Issue #94 must remain open. No merge is authorized.
 
 ## Reproducible evidence
 
@@ -82,12 +83,13 @@ part of the full suite.
 ## Initial decisions and current approval status
 
 1. **Precision-aware stopping:** evaluation is now authorized, PSF only. Adoption
-   remains unapproved. The initial proposal was an effective tolerance
+   is now approved only as the explicit, default-disabled `precision_aware`
+   option. Automatic enablement remains unapproved. The initial proposal was an effective tolerance
    floor such as max(requested tol, 10 * machine epsilon), keeping lam=0 and
    clip=None. This changes numerical outputs and how an explicit tolerance is
    honored. The multiplier is a candidate requiring cross-fixture validation,
    not an adopted default. The experiment is implemented in a diagnostic wrapper;
-   the public PSF API and shared CG are unchanged.
+   the public option now provides the same policy; shared CG remains unchanged.
 2. **Alternative to a tolerance floor:** evaluate higher-precision solver work
    or a rectangular least-squares method. This changes numerical results,
    performance and possibly device support; it is not implemented here.
@@ -95,7 +97,8 @@ part of the full suite.
    iterate on breakdown or exhausted iteration budgets. Do not silently return
    a different iterate or introduce automatic damping/clipping.
 
-The authorized experiment and its comparisons are described in
+The authorized experiment, explicit option and comparisons are described in
 [issue-94-precision-experiment.md](issue-94-precision-experiment.md). Before
-adoption, agree on treatment of explicitly requested tolerances and convergence
-reporting. Keep automatic damping and automatic input-range bounds disabled.
+automatic enablement, revisit its compatibility and scientific limits. The
+enabled option raises below-floor requests as documented; it adds no new
+convergence/status field. Keep automatic damping and input-range bounds disabled.

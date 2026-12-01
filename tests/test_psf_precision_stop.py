@@ -1,4 +1,4 @@
-"""Opt-in PSF stopping experiment; production defaults remain unmodified."""
+"""Explicit PSF precision-aware stopping; historical defaults stay intact."""
 import warnings
 from types import SimpleNamespace
 
@@ -28,7 +28,7 @@ def test_experiment_matches_dense_reference_without_damping_or_bounds(sparse_cas
     source = torch.as_tensor(values) if tensor else values
     expected, _ = dense_reference(op, values)
     with pytest.warns(UnderdeterminedPSFWarning):
-        result = experimental_precision_resample(op, source)
+        result = op.resample(source, precision_aware=True)
     actual = np.asarray(result.cell_data)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=.01)
     prediction = actual.astype("float64") @ op.MT.to_dense().double().numpy()
@@ -47,12 +47,14 @@ def test_opt_in_matches_explicit_tolerance_and_does_not_change_subsequent_calls(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UnderdeterminedPSFWarning)
         baseline = op.resample(values, tol=tol)
-        experiment = experimental_precision_resample(op, values, tol=tol)
+        disabled = op.resample(values, tol=tol, precision_aware=False)
+        experiment = op.resample(values, tol=tol, precision_aware=True)
         explicit = op.resample(values, tol=effective)
         repeated = op.resample(values, tol=tol)
     for name in ("cell_data", "cell_ids", "cg_residual_norms", "cg_niters"):
         np.testing.assert_array_equal(getattr(experiment, name), getattr(explicit, name))
         np.testing.assert_array_equal(getattr(baseline, name), getattr(repeated, name))
+        np.testing.assert_array_equal(getattr(baseline, name), getattr(disabled, name))
         if tol >= effective:
             np.testing.assert_array_equal(getattr(experiment, name), getattr(baseline, name))
 
@@ -61,7 +63,7 @@ def test_opt_in_matches_explicit_tolerance_and_does_not_change_subsequent_calls(
 def test_opt_in_stays_stable_as_iteration_budget_increases(sparse_case, max_iter):
     op, values = sparse_case
     with pytest.warns(UnderdeterminedPSFWarning):
-        result = experimental_precision_resample(op, values, max_iter=max_iter)
+        result = op.resample(values, max_iter=max_iter, precision_aware=True)
     actual = np.asarray(result.cell_data, dtype="float64")
     prediction = actual @ op.MT.to_dense().double().numpy()
     assert np.abs(actual).max() < 2000
@@ -74,7 +76,7 @@ def test_conservation_uses_its_own_dense_constrained_reference(sparse_case):
     op, values = sparse_case
     expected, _ = dense_reference(op, values, conservative=True)
     with pytest.warns(UnderdeterminedPSFWarning):
-        result = experimental_precision_resample(op, values, conservative=True)
+        result = op.resample(values, conservative=True, precision_aware=True)
     actual = np.asarray(result.cell_data, dtype="float64")
     np.testing.assert_allclose(actual, expected, rtol=0, atol=.05)
     areas = op.area.double().numpy()
@@ -89,7 +91,7 @@ def test_conservation_uses_its_own_dense_constrained_reference(sparse_case):
 def test_undamped_jacobi_experiment_fits_observations(sparse_case, conservative):
     op, values = sparse_case
     with pytest.warns(UnderdeterminedPSFWarning):
-        result = experimental_precision_resample(op, values, jacobi=True, conservative=conservative)
+        result = op.resample(values, jacobi=True, conservative=conservative, precision_aware=True)
     actual = np.asarray(result.cell_data, dtype="float64")
     prediction = actual @ op.MT.to_dense().double().numpy()
     assert np.isfinite(actual).all()
@@ -104,7 +106,7 @@ def test_zero_and_small_rhs_rows_in_experimental_batch(sparse_case):
     op, values = sparse_case
     batch = np.stack([np.zeros_like(values), values * 1e-8, values])
     with pytest.warns(UnderdeterminedPSFWarning):
-        result = experimental_precision_resample(op, batch)
+        result = op.resample(batch, precision_aware=True)
     np.testing.assert_array_equal(result.cell_data[0], 0.)
     assert np.isfinite(result.cell_data).all()
     # Check each nonzero row relative to its own signal scale, rather than
@@ -134,11 +136,11 @@ def test_conservation_reference_matches_independent_kkt_system(lam):
     np.testing.assert_allclose(actual, reference + delta, rtol=0, atol=1e-12)
 
 
-@pytest.mark.parametrize("bad", [-1., np.nan, np.inf])
+@pytest.mark.parametrize("bad", [-1., np.nan, np.inf, True, "1e-8"])
 def test_experiment_rejects_invalid_tolerance(sparse_case, bad):
     op, values = sparse_case
     with pytest.raises(ValueError, match="tolerance"):
-        experimental_precision_resample(op, values, tol=bad)
+        op.resample(values, tol=bad, precision_aware=True)
 
 
 def test_experiment_is_restricted_to_psf():
@@ -150,6 +152,13 @@ def test_floor_uses_solver_precision_not_input_precision(sparse_case):
     op, _ = sparse_case
     expected = max(1e-8, 10 * torch.finfo(op.dtype).eps)
     assert precision_stop_tolerance(op, 1e-8) == expected
+
+
+@pytest.mark.parametrize("bad", [None, 0, 1, "auto", np.bool_(True)])
+def test_precision_aware_requires_a_boolean(sparse_case, bad):
+    op, values = sparse_case
+    with pytest.raises(ValueError, match="precision_aware must be a boolean"):
+        op.resample(values, precision_aware=bad)
 
 
 @pytest.mark.parametrize("path", [
@@ -169,8 +178,15 @@ def test_experimental_paths_with_masks_initial_guess_and_explicit_cells(sparse_c
     source = torch.as_tensor(batch, dtype=dtype)
     x0 = torch.full((3, op.K), .05, dtype=dtype)
     # Positive damping is a control for option interactions, not a new default.
-    actual = experimental_precision_resample(op, source, x0=x0, lam=.1, max_iter=500, **path)
-    reference = op.resample(source, x0=x0, lam=.1, max_iter=500, tol=1e-6 if dtype == torch.float32 else 1e-8, **path)
+    actual = op.resample(source, x0=x0, lam=.1, max_iter=500, precision_aware=True, **path)
+    effective = max(1e-8, 10 * torch.finfo(dtype).eps)
+    reference = op.resample(source, x0=x0, lam=.1, max_iter=500, tol=effective, **path)
+    baseline = op.resample(source, x0=x0, lam=.1, max_iter=500, **path)
+    disabled = op.resample(source, x0=x0, lam=.1, max_iter=500, precision_aware=False, **path)
+    for name in ("cell_data", "cell_ids", "cg_residual_norms", "cg_niters",
+                 "n_clipped_low", "n_clipped_high"):
+        np.testing.assert_array_equal(getattr(actual, name), getattr(reference, name))
+        np.testing.assert_array_equal(getattr(baseline, name), getattr(disabled, name))
     np.testing.assert_array_equal(np.isnan(actual.cell_data), np.isnan(reference.cell_data))
     np.testing.assert_allclose(actual.cell_data, reference.cell_data, rtol=2e-5, atol=.002, equal_nan=True)
     assert torch.isnan(actual.cell_data[2]).all()

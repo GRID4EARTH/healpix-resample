@@ -91,7 +91,7 @@ def _number(value):
 
 
 def precision_stop_tolerance(op, requested_tol):
-    """Candidate PSF-only tolerance floor; not an adopted production policy."""
+    """Effective tolerance for the explicit PSF precision_aware option."""
     if not isinstance(op, PSFResampler):
         raise TypeError("The precision-stop experiment is restricted to PSFResampler")
     if not math.isfinite(float(requested_tol)) or requested_tol < 0:
@@ -100,21 +100,17 @@ def precision_stop_tolerance(op, requested_tol):
 
 
 def experimental_precision_resample(op, values, **options):
-    """Explicit diagnostic opt-in, using the existing PSF tol argument only.
-
-    No PSF API, shared CG routine or other resampler is modified. Passing tol
-    through PSF also covers its bounded and conservation subsolves. This wrapper
-    intentionally overrides a requested tolerance below the candidate floor.
-    """
-    default_tol = inspect.signature(PSFResampler.resample).parameters["tol"].default
-    tol = precision_stop_tolerance(op, options.get("tol", default_tol))
-    return op.resample(values, **{**options, "tol": tol})
+    """Historical diagnostic entry point, now using the public PSF opt-in."""
+    if not isinstance(op, PSFResampler):
+        raise TypeError("The precision-stop experiment is restricted to PSFResampler")
+    return op.resample(values, **{**options, "precision_aware": True})
 
 
 def measure_case(op, values, name, *, precision_stop=False, **options):
     """Measure a public solve or the explicit diagnostic experiment."""
     default_tol = inspect.signature(PSFResampler.resample).parameters["tol"].default
     requested_tol = options.get("tol", default_tol)
+    precision_aware = precision_stop or options.get("precision_aware", False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UnderdeterminedPSFWarning)
         result = (experimental_precision_resample(op, values, **options) if precision_stop
@@ -142,8 +138,9 @@ def measure_case(op, values, name, *, precision_stop=False, **options):
         "name": name,
         "options": options,
         "precision_stop_experiment": precision_stop,
+        "precision_aware": precision_aware,
         "requested_tol": requested_tol,
-        "effective_tol": precision_stop_tolerance(op, requested_tol) if precision_stop else requested_tol,
+        "effective_tol": precision_stop_tolerance(op, requested_tol) if precision_aware else requested_tol,
         "finite_outputs": int(torch.isfinite(h).sum()),
         "max_abs_output": _number(h.abs().max()),
         "observation_rmse": _number(rmse),
@@ -219,8 +216,8 @@ def run_diagnostic(include_dense=False, precision_stop_experiment=False):
         "measurements": measurements,
         "limitations": [
             "One synthetic CPU geometry; no real-swath or GPU accuracy claim.",
-            "Production behavior, warning trigger and defaults are unchanged; the experiment requires explicit opt-in.",
-            "The candidate floor changes requested stopping tolerance only inside the diagnostic wrapper; adoption is pending.",
+            "Default behavior and warning trigger are unchanged; precision-aware stopping requires explicit PSF opt-in.",
+            "precision_aware=True raises below-floor requests; no automatic enablement or universal accuracy guarantee.",
             "Small observation residual does not prove a unique or accurate field.",
             "Bounds constrain the fit; the reported last CG subsolve is not a KKT certificate.",
             "Dense SVD references the stored operators in float64, not an exact-arithmetic model.",
@@ -231,7 +228,9 @@ def run_diagnostic(include_dense=False, precision_stop_experiment=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dense-reference", action="store_true")
-    parser.add_argument("--precision-stop-experiment", action="store_true")
+    parser.add_argument("--precision-aware", "--precision-stop-experiment",
+                        dest="precision_stop_experiment", action="store_true",
+                        help="compare the explicit PSF precision_aware option with historical stopping")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     torch.set_num_threads(1)

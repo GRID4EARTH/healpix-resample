@@ -72,7 +72,7 @@ def test_explicit_tolerance_is_an_undamped_stability_control(sparse_case):
 
 @pytest.mark.xfail(
     strict=False,
-    reason="#94: default float32 CG may diverge after semiconvergence; behavior change awaits approval",
+    reason="#94: historical precision_aware=False default may diverge after semiconvergence",
 )
 def test_default_float32_reconstruction_is_stable():
     lon, lat, values = issue_94_samples()

@@ -255,7 +255,7 @@ PSFResampler(
 
 ## Methods
 
-### `resample(val, lam=0.0, max_iter=100, tol=1e-8, x0=None, return_info=False, conservative=False, clip=None, max_outer=10)`
+### `resample(val, lam=0.0, max_iter=100, tol=1e-8, x0=None, return_info=False, conservative=False, clip=None, max_outer=10, precision_aware=False)`
 
 Estimate a HEALPix field from samples.
 
@@ -266,6 +266,7 @@ Estimate a HEALPix field from samples.
   - `conservative`: apply the exact minimum-distortion flux-conservation correction (see above)
   - `clip`: `None` or `(lo, hi)`, hard bounds imposed inside the fit (see "Bounded fit" above)
   - `max_outer`: maximum number of passes of the bounded fit
+  - `precision_aware`: opt in to a dtype-dependent CG tolerance floor; disabled by default (see below)
 - **Output**: a `ResampleResults` with `cell_data` (`hval`, shape `(K,)` or `(B, K)`), `cell_ids`,
   CG diagnostics (`cg_residual_norms`, `cg_niters`) and, with `clip`, the number of cells held at
   each bound (`n_clipped_low`, `n_clipped_high`)
@@ -363,23 +364,48 @@ also evaluates observation RMSE in float64 using the stored operator. A small
 observation residual does not prove a unique or scientifically accurate field;
 staying within bounds does not prove a good fit either.
 
-Adopting an automatic tolerance floor, earlier stopping, solver replacement or
-new failure policy requires a separate behavior decision. Production behavior
-is unchanged and #94 remains unresolved.
+The historical stopping rule remains the default. The explicit option below
+addresses the reproduced float32 divergence without changing default damping
+or bounds. It is not a general solution to underdetermined reconstruction;
+#94 remains open.
 
-### Explicit precision-stop experiment (not adopted)
+### Precision-aware stopping (explicit PSF option)
+
+```python
+result = op.resample(values, precision_aware=True)
+```
+
+`precision_aware=False` by default preserves the historical stopping rule.
+With `True`, PSF uses
+`effective_tol = max(tol, 10 * torch.finfo(op.dtype).eps)` for every CG subsolve,
+including bounded fits and conservation corrections. This uses the **operator's
+solver dtype**, even if the input has a different dtype. For float32, the floor
+is about `1.192e-6`; for float64, about `2.220e-15`.
+
+An explicitly requested `tol` below this floor is raised when the option is
+enabled; a request above it is preserved. To honor a tighter requested threshold
+without the floor, leave `precision_aware=False`. The enabled option requires a
+finite, nonnegative numeric tolerance. `precision_aware` must be a boolean.
+For example, `tol=1e-8` is raised in float32 but unchanged in float64.
+
+The option changes stopping only. It leaves `lam=0`, `clip=None`, output dtype,
+and the shared CG implementation unchanged. The sparse-input warning still
+applies because precision-aware stopping does not make the inverse unique.
+The threshold is a practical numerical policy, not an accuracy guarantee or
+a condition-number estimate. It does not add convergence/breakdown reporting,
+and real-swath/noise and GPU validation remain outstanding.
+
+Compare the enabled option against historical stopping:
 
 ```bash
 python -m healpix_resample.diagnostics.psf_sparse_stability \
-  --precision-stop-experiment --dense-reference --output issue-94-experiment.json
+  --precision-aware --dense-reference --output issue-94-comparison.json
 ```
 
-This diagnostic-only opt-in compares the existing PSF solve with
-`effective_tol = max(requested_tol, 10 * torch.finfo(op.dtype).eps)`, using the
-solver's dtype. It passes that tolerance through the existing PSF API; it adds
-no parameter to `PSFResampler.resample` and changes no shared CG routine.
+The diagnostic calls the public option and records requested/effective
+tolerances. The old `--precision-stop-experiment` spelling remains an alias.
 The main comparisons retain `lam=0` and `clip=None`, including Jacobi and
-conservative variants. The requested and effective tolerances are recorded.
+conservative variants.
 
 On the recorded CPU float32 run, the plain solve stops after 23 iterations with
 observation RMSE about `9e-5`, rather than diverging at 100 iterations. Default
@@ -388,5 +414,6 @@ The multiplier 10 is experimental, not a universal accuracy guarantee. In
 particular, conservative mode can legitimately return larger fields: the dense
 constrained reference for this fixture also reaches about 5,217. The report's
 `cg_iterations` is the public main-fit count, not a count of the additional
-conservation subsolves. Approval is still required before adopting this policy.
+conservation subsolves. Enabling this policy automatically by default would
+require a separate decision.
 

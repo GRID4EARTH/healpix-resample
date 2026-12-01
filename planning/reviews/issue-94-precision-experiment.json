@@ -21,6 +21,7 @@
           "name": "defaults",
           "options": {},
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -40,6 +41,7 @@
             "lam": 0.001
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -62,6 +64,7 @@
             ]
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -81,6 +84,7 @@
             "tol": 1e-06
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-06,
           "effective_tol": 1e-06,
           "finite_outputs": 2123,
@@ -98,6 +102,7 @@
           "name": "precision stop",
           "options": {},
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -117,6 +122,7 @@
             "jacobi": true
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -136,6 +142,7 @@
             "jacobi": true
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -155,6 +162,7 @@
             "conservative": true
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -174,6 +182,7 @@
             "conservative": true
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -194,6 +203,7 @@
             "conservative": true
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -214,6 +224,7 @@
             "conservative": true
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -235,6 +246,7 @@
             "max_iter": 10
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -254,6 +266,7 @@
             "max_iter": 20
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -273,6 +286,7 @@
             "max_iter": 30
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -292,6 +306,7 @@
             "max_iter": 40
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -311,6 +326,7 @@
             "max_iter": 50
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -330,6 +346,7 @@
             "max_iter": 100
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -349,6 +366,7 @@
             "max_iter": 10
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -368,6 +386,7 @@
             "max_iter": 20
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -387,6 +406,7 @@
             "max_iter": 30
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -406,6 +426,7 @@
             "max_iter": 40
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -425,6 +446,7 @@
             "max_iter": 50
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -444,6 +466,7 @@
             "max_iter": 100
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1.1920928955078125e-06,
           "finite_outputs": 2123,
@@ -483,6 +506,7 @@
           "name": "defaults",
           "options": {},
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -502,6 +526,7 @@
             "lam": 0.001
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -524,6 +549,7 @@
             ]
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -543,6 +569,7 @@
             "tol": 1e-06
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-06,
           "effective_tol": 1e-06,
           "finite_outputs": 2123,
@@ -560,6 +587,7 @@
           "name": "precision stop",
           "options": {},
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -579,6 +607,7 @@
             "jacobi": true
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -598,6 +627,7 @@
             "jacobi": true
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -617,6 +647,7 @@
             "conservative": true
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -636,6 +667,7 @@
             "conservative": true
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -656,6 +688,7 @@
             "conservative": true
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -676,6 +709,7 @@
             "conservative": true
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -697,6 +731,7 @@
             "max_iter": 10
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -716,6 +751,7 @@
             "max_iter": 20
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -735,6 +771,7 @@
             "max_iter": 30
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -754,6 +791,7 @@
             "max_iter": 40
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -773,6 +811,7 @@
             "max_iter": 50
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -792,6 +831,7 @@
             "max_iter": 100
           },
           "precision_stop_experiment": false,
+          "precision_aware": false,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -811,6 +851,7 @@
             "max_iter": 10
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -830,6 +871,7 @@
             "max_iter": 20
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -849,6 +891,7 @@
             "max_iter": 30
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -868,6 +911,7 @@
             "max_iter": 40
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -887,6 +931,7 @@
             "max_iter": 50
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -906,6 +951,7 @@
             "max_iter": 100
           },
           "precision_stop_experiment": true,
+          "precision_aware": true,
           "requested_tol": 1e-08,
           "effective_tol": 1e-08,
           "finite_outputs": 2123,
@@ -937,8 +983,8 @@
   ],
   "limitations": [
     "One synthetic CPU geometry; no real-swath or GPU accuracy claim.",
-    "Production behavior, warning trigger and defaults are unchanged; the experiment requires explicit opt-in.",
-    "The candidate floor changes requested stopping tolerance only inside the diagnostic wrapper; adoption is pending.",
+    "Default behavior and warning trigger are unchanged; precision-aware stopping requires explicit PSF opt-in.",
+    "precision_aware=True raises below-floor requests; no automatic enablement or universal accuracy guarantee.",
     "Small observation residual does not prove a unique or accurate field.",
     "Bounds constrain the fit; the reported last CG subsolve is not a KKT certificate.",
     "Dense SVD references the stored operators in float64, not an exact-arithmetic model."

@@ -53,5 +53,6 @@ requested-bound tests. No automatic damping or clipping is introduced.
 See [issue-94-diagnosis.md](issue-94-diagnosis.md) and its recorded CPU evidence
 for the exact reproducer, precision/iteration investigation, independent
 references and unresolved float32 acceptance test. This follow-up changes no
-solver behavior or defaults. Precision-aware stopping and failure handling
-require explicit approval before implementation; #94 is not resolved.
+defaults. The subsequently authorized explicit `precision_aware=False` PSF
+option is documented in issue-94-precision-experiment.md. Automatic enablement
+and a new failure policy remain outside scope; #94 is not resolved.
