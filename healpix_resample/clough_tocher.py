@@ -340,15 +340,14 @@ def _barycentric_2d(px: torch.Tensor, py: torch.Tensor, A: torch.Tensor, B: torc
     v0 = B - A
     v1 = C - A
     v2 = torch.stack([px, py], dim=-1) - A
-    d00 = (v0 * v0).sum(dim=-1)
-    d01 = (v0 * v1).sum(dim=-1)
-    d11 = (v1 * v1).sum(dim=-1)
-    d20 = (v2 * v0).sum(dim=-1)
-    d21 = (v2 * v1).sum(dim=-1)
-    denom = d00 * d11 - d01 * d01
-    denom_safe = torch.where(denom.abs() < tiny, torch.full_like(denom, tiny), denom)
-    v = (d11 * d20 - d01 * d21) / denom_safe
-    w = (d00 * d21 - d01 * d20) / denom_safe
+    # Solve the 2-D system directly with signed areas. The Gram determinant
+    # subtracts squared edge products, squaring the condition number and
+    # losing representable thin triangles to cancellation (notably float32).
+    denom = v0[..., 0] * v1[..., 1] - v0[..., 1] * v1[..., 0]
+    floor = torch.where(denom < 0, -torch.full_like(denom, tiny), torch.full_like(denom, tiny))
+    denom_safe = torch.where(denom.abs() < tiny, floor, denom)
+    v = (v2[..., 0] * v1[..., 1] - v2[..., 1] * v1[..., 0]) / denom_safe
+    w = (v0[..., 0] * v2[..., 1] - v0[..., 1] * v2[..., 0]) / denom_safe
     u = 1.0 - v - w
     return torch.stack([u, v, w], dim=-1)
 
