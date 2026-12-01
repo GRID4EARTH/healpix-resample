@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--pangeo-tide-source", type=Path, required=True)
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--save-inputs", type=Path,
+                        help="optional local NPZ for the regional replay; do not redistribute model arrays")
     args = parser.parse_args()
     torch.set_num_threads(1)
     names = {"convert_lon_360_to_180", "datalikelihood_tide_only_full_normalized",
@@ -93,6 +95,9 @@ def main():
                                "Ocean summaries exclude land using the wrapper's 0.5 mask threshold.",
                                "Float64 is a precision control, not a positivity guarantee."])
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if args.save_inputs is not None:
+        np.savez_compressed(args.save_inputs, lon=ocean_lon, lat=ocean_lat,
+                            values=values, cell_ids=op.get_cell_ids())
 
 
 if __name__ == "__main__":
