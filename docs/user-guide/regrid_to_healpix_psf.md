@@ -271,6 +271,38 @@ Estimate a HEALPix field from samples.
   CG diagnostics (`cg_residual_norms`, `cg_niters`) and, with `clip`, the number of cells held at
   each bound (`n_clipped_low`, `n_clipped_high`)
 
+### `resample_subset(val, out_cell_ids, **resample_kwargs)`
+
+For tiled PSF processing, construct the operator on local samples **including a
+halo**, without constructor `out_cell_ids`. Solve that complete local domain and
+select the returned core afterwards:
+
+```python
+local_op = PSFResampler(lon[sample_idx], lat[sample_idx], level=level,
+                        area=source_area[sample_idx])
+result = local_op.resample_subset(values[..., sample_idx], core_ids, lam=1e-3)
+```
+
+Reuse original source-area weights rather than re-estimating them on the filtered
+grid. Constructor `out_cell_ids` changes the inverse problem by restricting its
+unknowns; this method rejects an already restricted operator. Neither this method
+nor the example changes any PSF default. All resampling options are forwarded;
+initial guesses use the complete local `op.K`, including halo cells.
+`invert()` also expects that complete domain; a cropped field cannot be passed
+directly to the full operator's inverse projection.
+
+The requested IDs must be a unique one-dimensional integer sequence at the
+operator's level/indexing scheme. Their order is preserved. Unsupported IDs have
+NaN values and zero optional coverage, without fallback filling. Values retain
+the underlying solve's NumPy/Torch type, dtype, device and batch shape.
+
+CG histories and clipping counts describe the **complete local solve**, whose IDs
+are `op.cell_ids`; coverage is cropped with the data. A conservation constraint
+also applies to the complete solve, not the crop. Independently solved tiles are
+not guaranteed exactly equivalent to a global inversion or globally conservative.
+See the [parent-cell guide](regrid_to_healpix_parent_cell_subsetting.md) and its
+halo-validation example.
+
 ### `invert(hval)`
 
 Project HEALPix field(s) back to sample locations.

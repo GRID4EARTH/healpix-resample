@@ -123,3 +123,60 @@ for pid in parent_ids:
 print(f"max |reassembled - global| with margin_rings=0: {max_abs_diff_no_margin:.3e}")
 print("(should be measurably worse than the margin_rings=1 result above)")
 ```
+
+## PSF: keep the solve halo, preserve source areas, then crop
+
+PSF is an inverse problem. Restricting its constructor's `out_cell_ids` changes
+the solve domain and can produce NaNs even with all input samples available.
+Use `resample_subset` to crop after the solve, and reuse the original source
+area weights. This example constructs a global operator only as a validation
+reference; production tiles can reuse known source areas without constructing
+a global PSF operator.
+
+```{code-cell} python
+import torch
+from healpix_resample import PSFResampler
+
+psf_global = PSFResampler(lon, lat, level=level, threshold=0.3,
+                          dtype=torch.float64, device="cpu", verbose=False)
+# Explicit stable settings isolate tiling from undamped-solver conditioning.
+psf_options = dict(lam=1e-3, tol=1e-10, max_iter=300)
+psf_reference = psf_global.resample(val, **psf_options)
+psf_by_id = dict(zip(psf_reference.cell_ids.tolist(), psf_reference.cell_data.tolist()))
+halo_errors = {}
+
+for halo in (1, 4, 8):
+    compared = set()
+    errors = []
+    for pid in parent_ids:
+        idx, core_ids = subset_for_parent_cell(
+            lon, lat, int(pid), level_parent, level, margin_rings=halo,
+        )
+        if not len(idx):
+            continue
+        local_psf = PSFResampler(
+            lon[idx], lat[idx], level=level, area=psf_global.area[idx],
+            threshold=0.3, dtype=torch.float64, device="cpu", verbose=False,
+        )
+        core = local_psf.resample_subset(val[idx], core_ids, **psf_options)
+        for cid, value in zip(core.cell_ids, core.cell_data):
+            if int(cid) in psf_by_id:
+                assert np.isfinite(value), f"artificial NaN in cell {cid}"
+                compared.add(int(cid))
+                errors.append(abs(value - psf_by_id[int(cid)]))
+    assert len(compared) == 390
+    halo_errors[halo] = max(errors)
+    print(f"halo={halo}: {len(compared)} supported cells, max error={max(errors):.6g}")
+
+# Fixture-specific checks: these are not universal PSF guarantees.
+assert halo_errors[8] < halo_errors[4] < halo_errors[1]
+assert halo_errors[4] < 0.002
+assert halo_errors[8] < 0.0002
+```
+
+Coverage and reconstruction accuracy are separate checks. The input halo must
+cover the actual kernel/search reach, while the inverse problem can require a
+wider domain to reduce boundary effects. One ring is not a universal PSF accuracy
+promise. Validate margins on representative data. Independent local inversions
+need not equal a global inversion; conservation and CG/clipping diagnostics
+refer to the whole local solve, including halo cells, rather than only the crop.

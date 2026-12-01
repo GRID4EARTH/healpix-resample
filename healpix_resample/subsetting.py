@@ -9,8 +9,8 @@ are handed to it).
 
 This module intentionally holds no resampler-specific logic: it only
 computes (a) which fine-`level` HEALPix cells fall inside a given
-`(parent_cell_id, level_parent)`, ready to pass as `out_cell_ids=` to any
-resampler, and (b) an index into the *samples* (not into any particular
+`(parent_cell_id, level_parent)`, ready to select the output region, and
+(b) an index into the *samples* (not into any particular
 value array) selecting which ones are actually relevant to that parent cell,
 so a resampler built from `lon_deg[sample_idx]`/`lat_deg[sample_idx]` only
 ever sees a local subset, not the full global dataset. See
@@ -48,8 +48,10 @@ def subset_for_parent_cell(
     1. **Output side** (cheap, exact, no new logic): the set of `level`
        -resolution cells contained in `parent_cell_id`, via
        `healpix_geo.*.zoom_to`. Pass this straight through as any
-       resampler's ``out_cell_ids=`` kwarg -- see the "group_by resamplers"
-       caveat below for the one place this doesn't apply.
+       resampler's ``out_cell_ids=`` kwarg where appropriate. For PSF, retain
+       the local solve halo: construct without ``out_cell_ids`` and pass these
+       IDs to ``PSFResampler.resample_subset``. See the "group_by resamplers"
+       caveat below for those classes.
     2. **Input side** (the actual point of this helper): an integer index
        into the *sample axis* -- not a filtered value array -- selecting
        which samples could plausibly matter for cells inside
@@ -98,21 +100,14 @@ def subset_for_parent_cell(
     `parent_cell_id` (i.e. of `out_cell_ids`, expanded via
     `healpix_geo.*.kth_neighbourhood` at `level`). This matters because a
     fine cell is typically vastly smaller than a parent cell -- buffering by
-    whole *parent-level* rings instead (one ring already means "pull in every
-    neighbouring parent cell in full") would keep a hugely disproportionate
-    number of irrelevant samples relative to the resampler's actual kernel
-    reach at `level`. **This is a correctness guarantee, not just a
-    performance knob**: the margin must be wide enough that the resampler's
-    actual kernel reach (`sigma_m` and the effective radius implied by
-    `threshold`) can never extend past it, but sized at the *fine* scale the
-    kernel actually operates at. `margin_rings=1` (the default) is very
-    likely generous relative to a fine cell's own width, but this scales
-    with *your* `sigma_m`/`threshold` choice, not with this function's
-    defaults -- if you shrink `sigma_m` or loosen `threshold` enough that the
-    kernel reaches past a handful of fine cells, increase `margin_rings`
-    accordingly. When in doubt, compare a fine cell's angular width (roughly
-    `sqrt(4*pi/(12*4**level))` radians) against the kernel's actual reach for
-    your resampler and size the margin so the kernel cannot reach past it.
+    whole *parent-level* rings instead can retain many unnecessary samples.
+    The input halo must cover the actual neighbor/kernel reach; this depends
+    on sigma, thresholds and neighbor-search settings, not just this helper's
+    default. Wider kernels or lower support thresholds can require more rings.
+    For PSF inversion, preserving direct kernel support is necessary but does
+    not guarantee global/local equality: keep the output solve halo too, reuse
+    original source area weights, and measure reconstruction error as the
+    margin grows. No universal PSF accuracy guarantee is attached to one ring.
 
     Resamplers using `group_by=True` (`ConservativeResampler`,
     `GroupByResampler`, `CellPointResampler`)
@@ -163,8 +158,9 @@ def subset_for_parent_cell(
         ``val[..., sample_idx]``, etc.
     out_cell_ids : numpy.ndarray
         The `level`-resolution cells contained in `parent_cell_id`, ready to
-        pass straight into a KNN-mode resampler's ``out_cell_ids=`` kwarg
-        (not for `group_by=True` resamplers -- see above).
+        select the returned region. For PSF, pass to ``resample_subset`` while
+        retaining its local solve halo. Other KNN-mode resamplers can use the
+        constructor's ``out_cell_ids`` (not for group_by=True -- see above).
     """
     hp = healpix_geo.nested if nest else healpix_geo.ring
 

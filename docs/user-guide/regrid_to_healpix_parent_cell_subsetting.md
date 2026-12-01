@@ -19,39 +19,70 @@ run over the full, unfiltered input array. `subset_for_parent_cell` adds the mis
 the *input* down to a local subset before a resampler is ever constructed, so `N` in the constructor
 call is the local sample count, not the global one.
 
-## Usage
+## PSF usage: solve with a halo, then crop
 
 ```python
 from healpix_resample import PSFResampler, subset_for_parent_cell
+from healpix_resample.base import estimate_pixel_area
+import numpy as np
 
-level_parent = 6   # coarse: nside = 64
-level = 20          # fine target resolution
+level_parent = 16   # 256 fine cells per parent at level 20
+level = 20
+
+# Prefer known source-pixel areas. To reproduce automatic global weighting,
+# estimate once before filtering, rather than estimating again on every tile.
+source_area = estimate_pixel_area(lon, lat)
+if source_area is None:
+    source_area = np.ones(len(lon))
 
 sample_idx, out_ids = subset_for_parent_cell(
     lon, lat,
     parent_cell_id=parent_id,
     level_parent=level_parent,
     level=level,
+    margin_rings=4,  # example only: validate for the actual kernel and data
 )
 
-op = PSFResampler(lon_deg=lon[sample_idx], lat_deg=lat[sample_idx], level=level, out_cell_ids=out_ids)
-result = op.resample(val[..., sample_idx])
+op = PSFResampler(lon_deg=lon[sample_idx], lat_deg=lat[sample_idx],
+                  level=level, area=source_area[sample_idx])
+result = op.resample_subset(val[..., sample_idx], out_ids, lam=1e-3)
+# Use result.cell_ids for the requested region; op.cell_ids includes the halo.
 ```
 
 Loop this over every parent cell at `level_parent` to process a full global dataset in bounded-memory
 chunks. Reassembling results from multiple parent cells into one global map is not something this
 function does for you -- it only makes *one* parent cell's computation tractable.
 
+For PSF, constructor `out_cell_ids` restricts the **unknowns of the solve** as well as
+the output, changing neighbors and operator normalizations. Supplying every input
+sample does not undo this. Instead, construct without that argument and use
+`resample_subset` to select the output **after** the local solve. The method rejects
+an operator already restricted by constructor `out_cell_ids`.
+
+Requested IDs are returned in their given order. IDs absent from the local solve
+have NaN data and zero optional coverage, with no nearest-value filling. Genuine
+data holes stay NaN. Skip tiles with no input observations before constructing an
+operator; otherwise the natural PSF constructor's support/error behavior is unchanged.
+The explicit damping above is a stable example, not a change to any PSF default.
+
+CG histories, iteration counts and clipping counters describe the full local
+solve, including its halo (`op.cell_ids`). Coverage is cropped with the data.
+`x0` must likewise use the full local `op.K`. **Conservation applies to the full
+solve domain, not to the cropped core**, and independently solved tiles are not
+guaranteed globally conservative or exactly equivalent to a global inversion.
+Validate both coverage and reconstruction error before choosing a halo.
+
 ## What it returns
 
 Deliberately **not** a filtered copy of `val` -- see "Why this returns an index" below.
 
-- `sample_idx`: an integer index into the sample axis -- samples whose own `level_parent` cell is
-  `parent_cell_id` itself, plus a `margin_rings`-neighbour buffer around it (see below). Index
+- `sample_idx`: an integer index into the sample axis -- samples whose fine `level` cell is
+  inside the parent or its `margin_rings` buffer (see below). Index
   `lon`/`lat` and any value array yourself: `lon[sample_idx]`, `val[..., sample_idx]` (the last-axis
   indexing works whether `val` is `(N,)` or batched `(B, N)`).
 - `out_cell_ids`: the `level`-resolution cells contained in `parent_cell_id`
-  (`healpix_geo.*.zoom_to`), ready to pass straight into a KNN-mode resampler's `out_cell_ids=`.
+  (`healpix_geo.*.zoom_to`). For PSF pass these to `resample_subset`; other KNN-mode
+  resamplers can use constructor `out_cell_ids`.
 
 ## Why this returns an index rather than filtered arrays
 
@@ -71,7 +102,7 @@ pressure_sub = pressure[..., sample_idx]
 
 instead of recomputing the same geometric membership test once per variable.
 
-## The margin is a correctness guarantee, not a performance knob
+## Choosing the input halo
 
 A sample can sit just outside `parent_cell_id`'s boundary, in a sibling `level_parent` cell, while
 still being close enough in the fine-`level` kernel sense (`sigma_m`/`threshold`) to legitimately
@@ -85,21 +116,17 @@ inside `parent_cell_id` (i.e. of `out_cell_ids`, expanded via `healpix_geo.*.kth
 `level`). This matters because a fine cell is typically vastly smaller than a parent cell --
 buffering by whole neighbouring *parent-level* cells instead (one ring already means "pull in every
 neighbouring parent cell in full") would keep a hugely disproportionate number of irrelevant samples
-relative to the resampler's actual kernel reach at `level`. This is a correctness guarantee, not just
-a performance knob: the margin must be wide enough that the resampler's actual kernel reach
-(`sigma_m` and the effective radius implied by `threshold`) can never extend past it, but sized at the
-*fine* scale the kernel actually operates at. `margin_rings=1` is very likely generous relative to a
-fine cell's own width, but this depends on *your* `sigma_m`/`threshold` choice, not on this function's
-defaults -- if you shrink `sigma_m` or loosen `threshold` enough that the kernel reaches past a
-handful of fine cells, increase `margin_rings` accordingly. As a rule of thumb, compare a fine cell's
-angular width (`sqrt(4*pi/(12*4**level))` radians) against the kernel's actual reach for your
-resampler, and size the margin so the kernel can never reach past it.
+relative to the resampler's actual kernel reach at `level`. Cover the actual neighbor/kernel
+reach, which depends on sigma, thresholds and search settings. A wider kernel or lower support
+threshold can require more rings. For PSF inversion, this covers direct support but does not
+establish equality with a global inversion. Compare interior and boundary errors while increasing
+the margin. One ring is a default for the geometric helper, not a universal PSF accuracy promise.
 
 ## A separate, smaller caveat: `out_cell_ids` gap-filling fallbacks are local, not global
 
 Even with a correctly-sized margin, don't expect a per-parent-cell reassembly to match a global run
-to floating-point exactness on *every* cell. `NearestResampler` (and, in its own `out_cell_ids`
-fallback path, `PSFResampler`) can end up with cells inside `out_cell_ids` that the KNN ring search
+to floating-point exactness on *every* cell. `NearestResampler` can end up with cells inside
+`out_cell_ids` that the KNN ring search
 doesn't reach on its own; both patch these in via a fallback that searches for the nearest/best
 sample *within whatever sample set that resampler instance was constructed from*. Constructed from a
 margin-filtered local subset, that fallback can pick a different (still reasonable, but not
@@ -111,7 +138,16 @@ fallback interaction, not evidence the margin itself is wrong. The tutorial
 (`docs/tutorials/5parent_cell_subsetting.md`) reports the mismatch rate directly so you can see this
 in practice.
 
+This nearest-neighbor caveat does not justify artificial PSF NaNs or establish a
+PSF error budget. The PSF solve-then-crop path uses no fallback; its inverse boundary
+effects must be tested separately.
+
 ## Parent cells with no supported output cell
+
+The empty-result example below describes the constructor-restricted path. For
+PSF `resample_subset`, unsupported requested cells are retained with NaN values
+and zero optional coverage instead. Do not combine the two APIs: the latter
+requires a natural local solve domain.
 
 At the edge of the input, a parent cell can have samples in its margin but none close enough to
 any of its own fine cells: no requested cell passes `threshold`. This is a legitimate outcome, not
