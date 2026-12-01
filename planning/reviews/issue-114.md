@@ -49,3 +49,14 @@ are reproduced at all three locations. No implementation defect is established
 by these cases, so no clamp or bilinear substitution is introduced. The original
 field, source coordinates and configuration from the report are still needed
 to diagnose the pictured negative values; this PR adds guards, not a claimed fix.
+
+## Follow-up: regular-grid longitude-convention defect reproduced
+
+The original guards jittered the sample grid and did not expose near-tied
+Delaunay diagonals. The new structured-grid investigation reproduces different
+triangles and materially different values for equivalent signed/unsigned
+longitudes. See [issue-114-seam-diagnosis.md](issue-114-seam-diagnosis.md) and
+the pinned before/after evidence for the targeted normalization fix. The XYZ
+projection already keeps seam edges local; the reproduced defect is numerical
+topology sensitivity, not a demonstrated 359-degree edge. The original image's
+data-specific cause is still unconfirmed. Keep #114 open; no merge is authorized.
