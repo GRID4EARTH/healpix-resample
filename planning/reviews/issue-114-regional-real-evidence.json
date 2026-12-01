@@ -1,0 +1,27 @@
+{
+  "dataset": "Reconstructed Pangeo-FISH #277 tide inputs",
+  "samples": 42240,
+  "output_cells": 43008,
+  "selected_hour_indices": [
+    0,
+    21,
+    24,
+    100
+  ],
+  "covered": 43008,
+  "halo_supported": 37403,
+  "halo_resolutions": 2.0,
+  "halo_angle_rad": 0.0009993424882289927,
+  "region_level": 2,
+  "charts_built": 16,
+  "construction_and_four_rows_seconds": 14.1407532000012,
+  "sparse_nonzero": 916461,
+  "uncovered_nan": true,
+  "finite_covered": true,
+  "minimum_covered": -0.006968563187763733,
+  "torch": "2.15.0+cpu",
+  "numpy": "2.5.5",
+  "warning_messages": [
+    "Regional CT forward: 0 uncovered queries (returned as NaN), 5605 covered queries without a full geometric halo; halo=2 HEALPix resolutions (0.000999342 rad). No automatic halo expansion. Inspect regional_diagnostics; geometric support is not an accuracy certificate."
+  ]
+}
