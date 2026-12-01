@@ -79,13 +79,15 @@ roundoff-sensitive. No general claim about default Jacobi accuracy is made.
 Existing option-combination, conservation, NaN and well-sampled tests remain
 part of the full suite.
 
-## Decisions requiring approval before implementation
+## Initial decisions and current approval status
 
-1. **Precision-aware stopping:** approve evaluation of an effective tolerance
+1. **Precision-aware stopping:** evaluation is now authorized, PSF only. Adoption
+   remains unapproved. The initial proposal was an effective tolerance
    floor such as max(requested tol, 10 * machine epsilon), keeping lam=0 and
    clip=None. This changes numerical outputs and how an explicit tolerance is
    honored. The multiplier is a candidate requiring cross-fixture validation,
-   not an adopted default. Scope (PSF only versus shared CG) must be decided.
+   not an adopted default. The experiment is implemented in a diagnostic wrapper;
+   the public PSF API and shared CG are unchanged.
 2. **Alternative to a tolerance floor:** evaluate higher-precision solver work
    or a rectangular least-squares method. This changes numerical results,
    performance and possibly device support; it is not implemented here.
@@ -93,8 +95,7 @@ part of the full suite.
    iterate on breakdown or exhausted iteration budgets. Do not silently return
    a different iterate or introduce automatic damping/clipping.
 
-Recommended next step: approve a separate precision-aware solver experiment
-with the exact reproducer, dense references and existing option combinations.
-Before adopting it, require backend comparisons and an explicit handling of
-requested tolerances and convergence reporting. Keep automatic damping and
-automatic input-range bounds disabled.
+The authorized experiment and its comparisons are described in
+[issue-94-precision-experiment.md](issue-94-precision-experiment.md). Before
+adoption, agree on treatment of explicitly requested tolerances and convergence
+reporting. Keep automatic damping and automatic input-range bounds disabled.

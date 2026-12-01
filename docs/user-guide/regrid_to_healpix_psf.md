@@ -363,7 +363,30 @@ also evaluates observation RMSE in float64 using the stored operator. A small
 observation residual does not prove a unique or scientifically accurate field;
 staying within bounds does not prove a good fit either.
 
-Any automatic tolerance floor, earlier stopping, solver replacement or new
-failure policy requires a separate behavior decision. This diagnostic introduces
-none of those changes and does not resolve #94.
+Adopting an automatic tolerance floor, earlier stopping, solver replacement or
+new failure policy requires a separate behavior decision. Production behavior
+is unchanged and #94 remains unresolved.
+
+### Explicit precision-stop experiment (not adopted)
+
+```bash
+python -m healpix_resample.diagnostics.psf_sparse_stability \
+  --precision-stop-experiment --dense-reference --output issue-94-experiment.json
+```
+
+This diagnostic-only opt-in compares the existing PSF solve with
+`effective_tol = max(requested_tol, 10 * torch.finfo(op.dtype).eps)`, using the
+solver's dtype. It passes that tolerance through the existing PSF API; it adds
+no parameter to `PSFResampler.resample` and changes no shared CG routine.
+The main comparisons retain `lam=0` and `clip=None`, including Jacobi and
+conservative variants. The requested and effective tolerances are recorded.
+
+On the recorded CPU float32 run, the plain solve stops after 23 iterations with
+observation RMSE about `9e-5`, rather than diverging at 100 iterations. Default
+float64 behavior is identical because `1e-8` already exceeds its candidate floor.
+The multiplier 10 is experimental, not a universal accuracy guarantee. In
+particular, conservative mode can legitimately return larger fields: the dense
+constrained reference for this fixture also reaches about 5,217. The report's
+`cg_iterations` is the public main-fit count, not a count of the additional
+conservation subsolves. Approval is still required before adopting this policy.
 

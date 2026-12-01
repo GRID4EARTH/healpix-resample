@@ -6,7 +6,9 @@ production solver. Observation residuals measure fit, not reconstruction truth.
 """
 import argparse
 import importlib.metadata
+import inspect
 import json
+import math
 from pathlib import Path
 import platform
 import warnings
@@ -31,7 +33,7 @@ def issue_94_samples():
     return lon.ravel(), lat.ravel(), values.ravel()
 
 
-def dense_reference(op, values, lam=0.0):
+def dense_reference(op, values, lam=0.0, conservative=False):
     """Independent float64 weighted least squares, minimum correction at lam=0.
 
     With raw weights A = M Dx and Dy = diag(A 1), solve
@@ -60,7 +62,21 @@ def dense_reference(op, values, lam=0.0):
     else:
         factors = s / (s * s + lam)
     target = np.sqrt(dy) * (y - x_ref @ mt)
-    correction = (vt.T @ (factors * (u.T @ target))) / np.sqrt(dx)
+    whitened = vt.T @ (factors * (u.T @ target))
+    if conservative:
+        areas = op.area.cpu().double().numpy()
+        target_sum = np.sum(y * areas) / np.sum(areas) * op.K
+        c = 1 / np.sqrt(dx)
+        null_c = c - vt[live].T @ (vt[live] @ c)
+        if lam == 0:
+            direction = null_c
+        else:
+            direction = vt[live].T @ ((vt[live] @ c) / (s[live] ** 2 + lam)) + null_c / lam
+        denominator = c @ direction
+        if denominator <= np.finfo(np.float64).eps * (c @ c):
+            raise ValueError("Conservation reference requires a resolvable correction direction")
+        whitened += direction * ((target_sum - x_ref.sum() - c @ whitened) / denominator)
+    correction = whitened / np.sqrt(dx)
     return x_ref + correction, {
         "rank": int(live.sum()),
         "nullity": int(op.K - live.sum()),
@@ -74,11 +90,35 @@ def _number(value):
     return value if np.isfinite(value) else None
 
 
-def measure_case(op, values, name, **options):
-    """Measure the existing public solve; no monkeypatches or solver changes."""
+def precision_stop_tolerance(op, requested_tol):
+    """Candidate PSF-only tolerance floor; not an adopted production policy."""
+    if not isinstance(op, PSFResampler):
+        raise TypeError("The precision-stop experiment is restricted to PSFResampler")
+    if not math.isfinite(float(requested_tol)) or requested_tol < 0:
+        raise ValueError("The experimental tolerance must be finite and nonnegative")
+    return max(float(requested_tol), 10 * torch.finfo(op.dtype).eps)
+
+
+def experimental_precision_resample(op, values, **options):
+    """Explicit diagnostic opt-in, using the existing PSF tol argument only.
+
+    No PSF API, shared CG routine or other resampler is modified. Passing tol
+    through PSF also covers its bounded and conservation subsolves. This wrapper
+    intentionally overrides a requested tolerance below the candidate floor.
+    """
+    default_tol = inspect.signature(PSFResampler.resample).parameters["tol"].default
+    tol = precision_stop_tolerance(op, options.get("tol", default_tol))
+    return op.resample(values, **{**options, "tol": tol})
+
+
+def measure_case(op, values, name, *, precision_stop=False, **options):
+    """Measure a public solve or the explicit diagnostic experiment."""
+    default_tol = inspect.signature(PSFResampler.resample).parameters["tol"].default
+    requested_tol = options.get("tol", default_tol)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UnderdeterminedPSFWarning)
-        result = op.resample(values, **options)
+        result = (experimental_precision_resample(op, values, **options) if precision_stop
+                  else op.resample(values, **options))
     h = torch.as_tensor(result.cell_data, device=op.device, dtype=op.dtype)[None]
     y = torch.as_tensor(values, device=op.device, dtype=op.dtype)[None]
     m_t, mt_t = op._cg_transposes()
@@ -97,24 +137,32 @@ def measure_case(op, values, name, **options):
         return torch.sqrt((v * v * op.cell_weight.double()).sum())
 
     history = np.asarray(result.cg_residual_norms)
+    target_mean = (y.double() * op.area.double()).sum() / op.area.double().sum()
     return {
         "name": name,
         "options": options,
+        "precision_stop_experiment": precision_stop,
+        "requested_tol": requested_tol,
+        "effective_tol": precision_stop_tolerance(op, requested_tol) if precision_stop else requested_tol,
         "finite_outputs": int(torch.isfinite(h).sum()),
         "max_abs_output": _number(h.abs().max()),
         "observation_rmse": _number(rmse),
+        "output_mean": _number(h.double().mean()),
+        "area_weighted_input_mean": _number(target_mean),
+        "conservation_mean_error": _number(h.double().mean() - target_mean),
         "cg_iterations": int(result.cg_niters),
         "last_subsolve_relative_recursive_residual": _number(
             history[-1].item() / history[0].item()) if history[0].item() else 0.0,
         # A constrained optimum need not have zero unconstrained gradient.
         "relative_true_normal_residual": (
-            _number(norm(true_r) / norm(b)) if options.get("clip") is None else None),
+            _number(norm(true_r) / norm(b))
+            if options.get("clip") is None and not options.get("conservative") else None),
         "underdetermined_warning": any(
             isinstance(w.message, UnderdeterminedPSFWarning) for w in caught),
     }
 
 
-def run_diagnostic(include_dense=False):
+def run_diagnostic(include_dense=False, precision_stop_experiment=False):
     lon, lat, values = issue_94_samples()
     measurements = []
     for dtype in (torch.float32, torch.float64):
@@ -126,6 +174,20 @@ def run_diagnostic(include_dense=False):
                  measure_case(op, values, "explicit tolerance", tol=1e-6)]
         sweep = [measure_case(op, values, f"iteration cap {n}", max_iter=n)
                  for n in (10, 20, 30, 40, 50, 100)]
+        if precision_stop_experiment:
+            for name, options in (
+                ("precision stop", {}),
+                ("precision stop with Jacobi", {"jacobi": True}),
+                ("precision stop with conservation", {"conservative": True}),
+                ("precision stop with Jacobi and conservation", {"jacobi": True, "conservative": True}),
+            ):
+                if options:
+                    cases.append(measure_case(op, values, name.replace("precision stop", "baseline"),
+                                              **options))
+                cases.append(measure_case(op, values, name, precision_stop=True, **options))
+            sweep += [measure_case(op, values, f"precision stop iteration cap {n}",
+                                  precision_stop=True, max_iter=n)
+                      for n in (10, 20, 30, 40, 50, 100)]
         row = {"dtype": str(dtype), "samples": op.N, "cells": op.K,
                "input_min": float(values.min()), "input_max": float(values.max()),
                "cases": cases, "iteration_sweep": sweep}
@@ -138,6 +200,14 @@ def run_diagnostic(include_dense=False):
                 **spectrum, "max_abs_output": float(np.abs(solution).max()),
                 "observation_rmse": float(np.sqrt(np.mean((prediction - rounded) ** 2))),
             }
+            if precision_stop_experiment:
+                conserved, _ = dense_reference(op, rounded, conservative=True)
+                row["conservative_dense_reference"] = {
+                    "max_abs_output": float(np.abs(conserved).max()),
+                    "observation_rmse": float(np.sqrt(np.mean((
+                        conserved @ op.MT.to_dense().double().numpy() - rounded) ** 2))),
+                    "output_mean": float(conserved.mean()),
+                }
         measurements.append(row)
     return {
         "issue": "https://github.com/GRID4EARTH/healpix-resample/issues/94",
@@ -149,7 +219,8 @@ def run_diagnostic(include_dense=False):
         "measurements": measurements,
         "limitations": [
             "One synthetic CPU geometry; no real-swath or GPU accuracy claim.",
-            "No runtime behavior, warning trigger or default is changed.",
+            "Production behavior, warning trigger and defaults are unchanged; the experiment requires explicit opt-in.",
+            "The candidate floor changes requested stopping tolerance only inside the diagnostic wrapper; adoption is pending.",
             "Small observation residual does not prove a unique or accurate field.",
             "Bounds constrain the fit; the reported last CG subsolve is not a KKT certificate.",
             "Dense SVD references the stored operators in float64, not an exact-arithmetic model.",
@@ -160,10 +231,12 @@ def run_diagnostic(include_dense=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dense-reference", action="store_true")
+    parser.add_argument("--precision-stop-experiment", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     torch.set_num_threads(1)
-    report = run_diagnostic(include_dense=args.dense_reference)
+    report = run_diagnostic(include_dense=args.dense_reference,
+                            precision_stop_experiment=args.precision_stop_experiment)
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
