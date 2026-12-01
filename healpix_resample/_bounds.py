@@ -45,4 +45,3 @@ def _clip_bounds(clip, y, valid) -> Tuple[torch.Tensor, torch.Tensor]:
     if bool((lo > hi).any()):
         raise ValueError(f"clip lower bound is above the upper bound: {clip!r}.")
     return lo, hi
-
