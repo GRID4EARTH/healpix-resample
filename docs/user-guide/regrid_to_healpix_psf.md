@@ -333,3 +333,37 @@ cell_ids = op.get_cell_ids()
 - The operator only returns a **subset** of HEALPix pixels (`cell_ids`), not the full sky map.
   This is intentional for memory/performance on regional problems.
 
+## Diagnosing sparse-input instability (#94)
+
+Defaults remain `lam=0`, `clip=None`, `tol=1e-8`, and `max_iter=100`.
+The existing `UnderdeterminedPSFWarning` checks `K > N` without damping or
+bounds; it does not estimate conditioning or account for per-row missing data.
+Even `K <= N` does not guarantee independent observations.
+
+The exact nonconstant reproducer and a precision/iteration comparison can be run
+without downloading data:
+
+```bash
+python -m healpix_resample.diagnostics.psf_sparse_stability \
+  --dense-reference --output issue-94-report.json
+```
+
+The command runs on CPU with one Torch thread and writes versions, float32/64
+measurements, explicit damping/bounds/tolerance controls, and an iteration sweep.
+The optional dense SVD is a small-problem reference, not a production solver.
+On the recorded Windows CPU run, default float32 CG first approaches a good
+solution and then diverges; float64 and explicitly selected stabilization options
+behave differently. Exact amplitudes and iteration counts depend on the backend.
+
+Do not treat more iterations or a smaller tolerance as automatically more accurate.
+`cg_residual_norms` is a recursive residual history, and can differ from a fresh
+residual evaluated from the returned field. For bounded fits it describes CG
+subsolves, not convergence of the complete constrained optimization. The report
+also evaluates observation RMSE in float64 using the stored operator. A small
+observation residual does not prove a unique or scientifically accurate field;
+staying within bounds does not prove a good fit either.
+
+Any automatic tolerance floor, earlier stopping, solver replacement or new
+failure policy requires a separate behavior decision. This diagnostic introduces
+none of those changes and does not resolve #94.
+

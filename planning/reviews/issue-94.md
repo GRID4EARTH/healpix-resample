@@ -47,3 +47,11 @@ lam=0 and clip=None. Defaults, values and solver operations are unchanged;
 this is not a condition-number or complete rank-deficiency detector. Added
 sparse-input warning, dense controls, analytic constant-field damping and
 requested-bound tests. No automatic damping or clipping is introduced.
+
+## Follow-up diagnosis (pending behavior decision)
+
+See [issue-94-diagnosis.md](issue-94-diagnosis.md) and its recorded CPU evidence
+for the exact reproducer, precision/iteration investigation, independent
+references and unresolved float32 acceptance test. This follow-up changes no
+solver behavior or defaults. Precision-aware stopping and failure handling
+require explicit approval before implementation; #94 is not resolved.

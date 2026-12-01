@@ -1,0 +1,321 @@
+{
+  "issue": "https://github.com/GRID4EARTH/healpix-resample/issues/94",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "python": "3.13.14",
+  "versions": {
+    "torch": "2.15.0+cpu",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "healpix-geo": "0.5.0"
+  },
+  "torch_threads": 1,
+  "measurements": [
+    {
+      "dtype": "torch.float32",
+      "samples": 784,
+      "cells": 2123,
+      "input_min": -900.1009956629088,
+      "input_max": 867.3263038253219,
+      "cases": [
+        {
+          "name": "defaults",
+          "options": {},
+          "finite_outputs": 2123,
+          "max_abs_output": 1727362944.0,
+          "observation_rmse": 313.1935658895684,
+          "cg_iterations": 100,
+          "last_subsolve_relative_recursive_residual": 12.662551903764584,
+          "relative_true_normal_residual": 17.150611843714792,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "explicit damping",
+          "options": {
+            "lam": 0.001
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.63232421875,
+          "observation_rmse": 0.000788809348659059,
+          "cg_iterations": 50,
+          "last_subsolve_relative_recursive_residual": 9.479841488785251e-09,
+          "relative_true_normal_residual": 0.00011461329068368273,
+          "underdetermined_warning": false
+        },
+        {
+          "name": "explicit input bounds",
+          "options": {
+            "clip": [
+              "input",
+              "input"
+            ]
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.1010131835938,
+          "observation_rmse": 44.49243911254264,
+          "cg_iterations": 1000,
+          "last_subsolve_relative_recursive_residual": 0.007432471240545528,
+          "relative_true_normal_residual": null,
+          "underdetermined_warning": false
+        },
+        {
+          "name": "explicit tolerance",
+          "options": {
+            "tol": 1e-06
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339111328125,
+          "observation_rmse": 6.632512447530794e-05,
+          "cg_iterations": 24,
+          "last_subsolve_relative_recursive_residual": 7.325736697873465e-07,
+          "relative_true_normal_residual": 0.0001043392247994666,
+          "underdetermined_warning": true
+        }
+      ],
+      "iteration_sweep": [
+        {
+          "name": "iteration cap 10",
+          "options": {
+            "max_iter": 10
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339111328125,
+          "observation_rmse": 0.0032427915848721326,
+          "cg_iterations": 10,
+          "last_subsolve_relative_recursive_residual": 0.00010797924339592621,
+          "relative_true_normal_residual": 0.00014195294295232696,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 20",
+          "options": {
+            "max_iter": 20
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339111328125,
+          "observation_rmse": 0.00024115626542538747,
+          "cg_iterations": 20,
+          "last_subsolve_relative_recursive_residual": 2.216717400951513e-06,
+          "relative_true_normal_residual": 0.0001052799374436545,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 30",
+          "options": {
+            "max_iter": 30
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339111328125,
+          "observation_rmse": 2.255852807136402e-05,
+          "cg_iterations": 30,
+          "last_subsolve_relative_recursive_residual": 1.279840763746276e-07,
+          "relative_true_normal_residual": 0.00010201821825034884,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 40",
+          "options": {
+            "max_iter": 40
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339111328125,
+          "observation_rmse": 4.8018014271873315e-05,
+          "cg_iterations": 40,
+          "last_subsolve_relative_recursive_residual": 4.707138533212231e-07,
+          "relative_true_normal_residual": 0.00010576298347675744,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 50",
+          "options": {
+            "max_iter": 50
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6409301757812,
+          "observation_rmse": 0.001087882745723919,
+          "cg_iterations": 50,
+          "last_subsolve_relative_recursive_residual": 1.1469808412401552e-05,
+          "relative_true_normal_residual": 0.00012258208789874136,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 100",
+          "options": {
+            "max_iter": 100
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 1727362944.0,
+          "observation_rmse": 313.1935658895684,
+          "cg_iterations": 100,
+          "last_subsolve_relative_recursive_residual": 12.662551903764584,
+          "relative_true_normal_residual": 17.150611843714792,
+          "underdetermined_warning": true
+        }
+      ],
+      "dense_reference": {
+        "rank": 784,
+        "nullity": 1339,
+        "largest_singular_value": 1.0000000296822504,
+        "smallest_retained_singular_value": 0.15398970084719776,
+        "max_abs_output": 900.6338936081019,
+        "observation_rmse": 6.054107251242737e-14
+      }
+    },
+    {
+      "dtype": "torch.float64",
+      "samples": 784,
+      "cells": 2123,
+      "input_min": -900.1009956629088,
+      "input_max": 867.3263038253219,
+      "cases": [
+        {
+          "name": "defaults",
+          "options": {},
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339227323176,
+          "observation_rmse": 5.296734519658043e-07,
+          "cg_iterations": 38,
+          "last_subsolve_relative_recursive_residual": 5.1216923674394206e-09,
+          "relative_true_normal_residual": 5.121687639734294e-09,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "explicit damping",
+          "options": {
+            "lam": 0.001
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6322448299418,
+          "observation_rmse": 0.0007890740315063138,
+          "cg_iterations": 37,
+          "last_subsolve_relative_recursive_residual": 8.3152526408859e-09,
+          "relative_true_normal_residual": 8.315246995421371e-09,
+          "underdetermined_warning": false
+        },
+        {
+          "name": "explicit input bounds",
+          "options": {
+            "clip": [
+              "input",
+              "input"
+            ]
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.1009956629088,
+          "observation_rmse": 170.33168417326814,
+          "cg_iterations": 641,
+          "last_subsolve_relative_recursive_residual": 11.12984692258095,
+          "relative_true_normal_residual": null,
+          "underdetermined_warning": false
+        },
+        {
+          "name": "explicit tolerance",
+          "options": {
+            "tol": 1e-06
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339227201235,
+          "observation_rmse": 6.346279533079982e-05,
+          "cg_iterations": 24,
+          "last_subsolve_relative_recursive_residual": 7.305826025460344e-07,
+          "relative_true_normal_residual": 7.305825725913842e-07,
+          "underdetermined_warning": true
+        }
+      ],
+      "iteration_sweep": [
+        {
+          "name": "iteration cap 10",
+          "options": {
+            "max_iter": 10
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339275847574,
+          "observation_rmse": 0.0032421518375983036,
+          "cg_iterations": 10,
+          "last_subsolve_relative_recursive_residual": 0.00010793178934729961,
+          "relative_true_normal_residual": 0.00010793178939246355,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 20",
+          "options": {
+            "max_iter": 20
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339225610353,
+          "observation_rmse": 0.00024102909790779727,
+          "cg_iterations": 20,
+          "last_subsolve_relative_recursive_residual": 2.216418717960496e-06,
+          "relative_true_normal_residual": 2.2164187295929833e-06,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 30",
+          "options": {
+            "max_iter": 30
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339227274266,
+          "observation_rmse": 8.42001289191672e-06,
+          "cg_iterations": 30,
+          "last_subsolve_relative_recursive_residual": 1.1142577255650682e-07,
+          "relative_true_normal_residual": 1.1142576982698478e-07,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 40",
+          "options": {
+            "max_iter": 40
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339227323176,
+          "observation_rmse": 5.296734519658043e-07,
+          "cg_iterations": 38,
+          "last_subsolve_relative_recursive_residual": 5.1216923674394206e-09,
+          "relative_true_normal_residual": 5.121687639734294e-09,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 50",
+          "options": {
+            "max_iter": 50
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339227323176,
+          "observation_rmse": 5.296734519658043e-07,
+          "cg_iterations": 38,
+          "last_subsolve_relative_recursive_residual": 5.1216923674394206e-09,
+          "relative_true_normal_residual": 5.121687639734294e-09,
+          "underdetermined_warning": true
+        },
+        {
+          "name": "iteration cap 100",
+          "options": {
+            "max_iter": 100
+          },
+          "finite_outputs": 2123,
+          "max_abs_output": 900.6339227323176,
+          "observation_rmse": 5.296734519658043e-07,
+          "cg_iterations": 38,
+          "last_subsolve_relative_recursive_residual": 5.1216923674394206e-09,
+          "relative_true_normal_residual": 5.121687639734294e-09,
+          "underdetermined_warning": true
+        }
+      ],
+      "dense_reference": {
+        "rank": 784,
+        "nullity": 1339,
+        "largest_singular_value": 1.0,
+        "smallest_retained_singular_value": 0.15398970287605887,
+        "max_abs_output": 900.6339227318929,
+        "observation_rmse": 6.425351794656858e-14
+      }
+    }
+  ],
+  "limitations": [
+    "One synthetic CPU geometry; no real-swath or GPU accuracy claim.",
+    "No runtime behavior, warning trigger or default is changed.",
+    "Small observation residual does not prove a unique or accurate field.",
+    "Bounds constrain the fit; the reported last CG subsolve is not a KKT certificate.",
+    "Dense SVD references the stored operators in float64, not an exact-arithmetic model."
+  ]
+}
