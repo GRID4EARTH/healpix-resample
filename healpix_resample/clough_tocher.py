@@ -115,6 +115,7 @@ from __future__ import annotations
 
 from typing import Optional, Union
 
+from healpix_resample._bounds import _clip_bounds
 from healpix_resample._api import constructor_aliases
 
 import numpy as np
@@ -872,11 +873,19 @@ class CloughTocherResampler:
             )
 
     @torch.no_grad()
-    def resample(self, val: T_Array) -> ResampleResults[T_Array]:
+    def resample(self, val: T_Array, *, clip=None) -> ResampleResults[T_Array]:
         """Estimate the HEALPix field from unstructured samples.
 
         Args:
             val: (N,) or (B, N) values at lon/lat sample points.
+            clip: None (default) or a pair (lo, hi). Each side is None
+                (unbounded), a number, or "input" (the per-row non-NaN
+                input minimum/maximum), matching PSFResampler's bound syntax.
+                Values are clipped after interpolation. This is not a
+                constrained fit and does not guarantee conservation or C1
+                continuity at a clipping boundary. NaNs are preserved.
+                n_clipped_low/high count values strictly outside each bound,
+                per row; they are None when clipping is disabled.
 
         `hval = y @ self.M`, exactly like every other resampler's
         non-conservative path. NaN handling: `self.M` is a fixed,
@@ -901,16 +910,29 @@ class CloughTocherResampler:
             clean_shape = True
             y = y[None, :]
 
+        bounds = None if clip is None else _clip_bounds(clip, y, ~torch.isnan(y))
         hval = y @ self.M
+        n_clipped_low = n_clipped_high = None
+        if bounds is not None:
+            lower, upper = bounds
+            n_clipped_low = (hval < lower).sum(dim=-1)
+            n_clipped_high = (hval > upper).sum(dim=-1)
+            hval = torch.minimum(torch.maximum(hval, lower), upper)
         cell_ids = self.cell_ids
 
         if not isinstance(val, torch.Tensor):
             hval = hval.cpu().numpy()
             cell_ids = cell_ids.cpu().numpy()
+            if n_clipped_low is not None:
+                n_clipped_low = n_clipped_low.cpu().numpy()
+                n_clipped_high = n_clipped_high.cpu().numpy()
         if clean_shape:
             hval = hval[0]
+            if n_clipped_low is not None:
+                n_clipped_low, n_clipped_high = n_clipped_low[0], n_clipped_high[0]
 
-        return ResampleResults(cell_data=hval, cell_ids=cell_ids)
+        return ResampleResults(cell_data=hval, cell_ids=cell_ids,
+                               n_clipped_low=n_clipped_low, n_clipped_high=n_clipped_high)
 
     # ── reverse operator (HEALPix cells -> samples) ──────────────────────
 

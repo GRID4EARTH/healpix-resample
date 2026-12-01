@@ -89,9 +89,9 @@ class ResampleResults(Generic[T_Array]):
     cg_niters : numpy.ndarray or torch.Tensor or None
         Conjugate gradient number of iterations (if any).
     n_clipped_low : numpy.ndarray or torch.Tensor or None
-        Number of output cells held at the lower bound, per batch row, by a
-        bounded fit (``PSFResampler.resample(..., clip=...)``); ``None``
-        otherwise.
+        PSF: cells held at the lower bound. Clough-Tocher: values strictly
+        below the lower bound before output clipping. Per batch row;
+        ``None`` when clipping is disabled.
     valid_weight_fraction : numpy.ndarray or torch.Tensor or None
         Optional PSF valid operator-weight fraction, same shape as cell_data.
         Zero denotes no geometric support or no valid observations. This is
@@ -100,9 +100,9 @@ class ResampleResults(Generic[T_Array]):
         Geometric observations per cell, shape (K,), integer; includes NaN
         values and is shared across batch rows. Currently returned by GroupBy.
     n_clipped_high : numpy.ndarray or torch.Tensor or None
-        Number of output cells held at the upper bound, per batch row, by a
-        bounded fit (``PSFResampler.resample(..., clip=...)``); ``None``
-        otherwise.
+        PSF: cells held at the upper bound. Clough-Tocher: values strictly
+        above the upper bound before output clipping. Per batch row;
+        ``None`` when clipping is disabled.
     
     """
     cell_data: T_Array

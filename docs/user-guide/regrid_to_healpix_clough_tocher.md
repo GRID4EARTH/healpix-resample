@@ -101,11 +101,39 @@ op = CloughTocherResampler(
 
 ## Methods
 
-### `resample(val)`
+### `resample(val, *, clip=None)`
 
 Sample space → HEALPix cell space: `hval = val @ self.M`. Accepts `val` of shape `(N,)` or `(B, N)`,
 `np.ndarray` or `torch.Tensor`; returns the same type/batch shape, wrapped in
 `ResampleResults(cell_data, cell_ids)`.
+
+Optional output clipping uses the same bound syntax as `PSFResampler`:
+
+```python
+result = op.resample(values, clip=(0.0, None))     # minimum only
+result = op.resample(values, clip=(None, 1.0))     # maximum only
+result = op.resample(values, clip=(0.0, 1.0))      # both bounds
+result = op.resample(values, clip=("input", "input"))  # input range per batch row
+```
+
+Each bound can be a number, `None` (unbounded), or `"input"` (the row's
+non-NaN input minimum or maximum). Reversed bounds, NaN bounds and invalid
+bound specifications raise `ValueError`. A row containing only NaNs stays
+NaN, including when input-derived bounds are requested.
+
+Clipping is applied **after interpolation**. It preserves the output cell
+identifiers, shape, dtype, device and NaN mask. It is not the constrained
+least-squares fit used by PSF. Clipping can change totals and the interpolant's
+smoothness at a bound; it does not establish a conservation guarantee.
+With `clip=None`, interpolation is unchanged.
+
+`result.n_clipped_low` and `result.n_clipped_high` count the output values
+strictly below or above their bound before clipping. NaNs and values already
+on a bound are not counted. Counts are scalars for a 1-D input and `(B,)` for
+a batch, with the same NumPy/Torch type and device as the result. Both fields
+are `None` when clipping is disabled. `clip=(None, None)` is an explicit no-op
+with zero counts. The cached interpolation and inverse operators are unchanged;
+`invert()` continues to use its original interpolation behavior.
 
 ### `invert(hval)`
 
