@@ -144,8 +144,7 @@ def conjugate_gradient(
 
     Returns:
         x: solution
-        info: dict with residual norms history, iterations and optional
-            convergence assessment
+        info: dict with residual history, iterations and optional convergence assessment
     """
     def _wdot(u: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         # <u, v>_weight = sum_k u_k v_k weight_k, reduced over the last (K) axis, kept per batch row
