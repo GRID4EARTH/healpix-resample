@@ -62,6 +62,9 @@ Design decisions (do not re-litigate here -- see the planning doc):
   candidate lookup. This avoids convention-dependent trigonometric roundoff
   selecting different near-tied Delaunay diagonals on regular grids; the
   projection is still centered on the sample set's mean XYZ direction.
+  The opt-in ``regional=True`` mode instead builds an overlapping spherical
+  chart cover, with separate tangent frames and smoothly blended operators;
+  see the regional parameters and user guide for its coverage contract.
 - **Output validity = inside the convex hull of the triangulation.** Like
   `scipy.interpolate.griddata`, Clough-Tocher does not extrapolate: a
   candidate HEALPix cell is only kept in ``self.cell_ids`` if its projected
@@ -120,6 +123,9 @@ from __future__ import annotations
 from typing import Optional, Union
 
 from healpix_resample._bounds import _clip_bounds
+from healpix_resample._regional_ct import (
+    RegionalCT, InsufficientHaloWarning as InsufficientHaloWarning, report_halo,
+)
 from healpix_resample._api import constructor_aliases
 
 import numpy as np
@@ -340,15 +346,14 @@ def _barycentric_2d(px: torch.Tensor, py: torch.Tensor, A: torch.Tensor, B: torc
     v0 = B - A
     v1 = C - A
     v2 = torch.stack([px, py], dim=-1) - A
-    d00 = (v0 * v0).sum(dim=-1)
-    d01 = (v0 * v1).sum(dim=-1)
-    d11 = (v1 * v1).sum(dim=-1)
-    d20 = (v2 * v0).sum(dim=-1)
-    d21 = (v2 * v1).sum(dim=-1)
-    denom = d00 * d11 - d01 * d01
-    denom_safe = torch.where(denom.abs() < tiny, torch.full_like(denom, tiny), denom)
-    v = (d11 * d20 - d01 * d21) / denom_safe
-    w = (d00 * d21 - d01 * d20) / denom_safe
+    # Solve the 2-D system directly with signed areas. The Gram determinant
+    # subtracts squared edge products, squaring the condition number and
+    # losing representable thin triangles to cancellation (notably float32).
+    denom = v0[..., 0] * v1[..., 1] - v0[..., 1] * v1[..., 0]
+    floor = torch.where(denom < 0, -torch.full_like(denom, tiny), torch.full_like(denom, tiny))
+    denom_safe = torch.where(denom.abs() < tiny, floor, denom)
+    v = (v2[..., 0] * v1[..., 1] - v2[..., 1] * v1[..., 0]) / denom_safe
+    w = (v0[..., 0] * v2[..., 1] - v0[..., 1] * v2[..., 0]) / denom_safe
     u = 1.0 - v - w
     return torch.stack([u, v, w], dim=-1)
 
@@ -684,6 +689,23 @@ class CloughTocherResampler:
     grad_det_floor_rel : float
         Relative floor applied to the 2x2 normal-equation determinant in
         `_build_gradient_operators`, guarding near-singular vertex 1-rings.
+    regional : bool
+        False by default. True uses overlapping spherical charts with C1
+        blending, including the antimeridian and poles. Original source
+        positions must be unique; no periodic copies are introduced.
+    region_level : int
+        Spherical HEALPix level of the chart cover, default 2, range 1 to 5.
+        Chart core angular radius is twice its equivalent-area resolution.
+    halo_resolutions : float
+        Data halo beyond each chart core in output HEALPix resolutions,
+        default 2.0. No automatic expansion. InsufficientHaloWarning reports
+        uncovered queries and incomplete geometric support. Requested output
+        IDs are retained, with uncovered values returned as NaN. Inspect
+        regional_diagnostics for per-output coverage and halo support.
+
+    The single-chart geometry attributes below apply to the default mode.
+    Regional mode exposes ``regional_diagnostics`` and the combined ``M``;
+    it has no single ``points2d``, ``tri``, ``Gx`` or ``Gy``.
 
     Attributes (after construction)
     ---------------------------------
@@ -727,6 +749,9 @@ class CloughTocherResampler:
         candidate_ring_expand: int = 3,
         grad_det_floor_rel: float = 1e-9,
         num_threads: int = 0,
+        regional: bool = False,
+        region_level: int = 2,
+        halo_resolutions: float = 2.0,
     ) -> None:
         self.level = int(level)
         self.nside = 2 ** int(level)
@@ -739,6 +764,9 @@ class CloughTocherResampler:
         self.grad_det_floor_rel = float(grad_det_floor_rel)
         self._MT = None
         self._invert_valid = None
+        if not isinstance(regional, bool):
+            raise ValueError("regional must be a boolean")
+        self.regional = regional
 
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -761,6 +789,27 @@ class CloughTocherResampler:
         # and materially change the cubic field. This is not a map recentering:
         # the gnomonic frame still comes from the mean XYZ direction below.
         lon_np = np.remainder(lon_np, 360.0)
+
+        if regional:
+            self._regional_model = RegionalCT(lon_np, lat_np, self.level, region_level,
+                                              halo_resolutions, self.radius, self.dtype,
+                                              self.device, self.grad_det_floor_rel)
+            if out_cell_ids is None:
+                ids = _candidate_output_cells(self._regional_model.lon, lat_np, self.level,
+                                               self.nest, self.ellipsoid, candidate_ring_expand, num_threads)
+            else:
+                ids = np.unique(_to_numpy_int64(out_cell_ids).reshape(-1))
+            if not len(ids) or np.any(ids < 0) or np.any(ids >= 12 * 4 ** self.level):
+                raise ValueError("Regional CT needs nonempty, valid output cell IDs")
+            hp = healpix_geo.nested if self.nest else healpix_geo.ring
+            lo, la = hp.healpix_to_lonlat(ids.astype(np.uint64), self.level, ellipsoid=self.ellipsoid)
+            self._regional_cell_lon, self._regional_cell_lat = np.asarray(lo), np.asarray(la)
+            self.cell_ids = torch.as_tensor(ids, dtype=torch.long, device=self.device)
+            self.K = len(ids)
+            self.M, self.regional_diagnostics = self._regional_model.matrix(lo, la)
+            self._regional_covered = torch.as_tensor(self.regional_diagnostics["covered"], device=self.device)
+            report_halo(self.regional_diagnostics, "forward")
+            return
 
         # ---- 1. local gnomonic projection -----------------------------
         t, east, north = _gnomonic_tangent_frame(lon_np, lat_np)
@@ -923,6 +972,8 @@ class CloughTocherResampler:
 
         bounds = None if clip is None else _clip_bounds(clip, y, ~torch.isnan(y))
         hval = y @ self.M
+        if self.regional:
+            hval[:, ~self._regional_covered] = float("nan")
         n_clipped_low = n_clipped_high = None
         if bounds is not None:
             lower, upper = bounds
@@ -958,6 +1009,22 @@ class CloughTocherResampler:
         convex hull of the cell centers get an empty column and are flagged
         in `self.invert_valid`.
         """
+        if self.regional:
+            keep = np.flatnonzero(self.regional_diagnostics["covered"])
+            model = self._regional_model
+            inverse = RegionalCT(self._regional_cell_lon[keep], self._regional_cell_lat[keep],
+                                  self.level, model.region_level, model.halo_resolutions,
+                                  self.radius, self.dtype, self.device, self.grad_det_floor_rel)
+            local, diagnostics = inverse.matrix(model.lon, model.lat)
+            local = local.to_sparse_coo().coalesce()
+            rows = torch.as_tensor(keep, device=self.device)[local.indices()[0]]
+            self._MT = torch.sparse_coo_tensor(torch.stack([rows, local.indices()[1]]),
+                                               local.values(), (self.K, self.N),
+                                               device=self.device).coalesce().to_sparse_csr()
+            self._invert_valid = torch.as_tensor(diagnostics["covered"], device=self.device)
+            self.regional_inverse_diagnostics = diagnostics
+            report_halo(diagnostics, "inverse")
+            return
         if self.K < 3:
             raise RuntimeError(
                 "CloughTocherResampler.invert(): at least 3 retained HEALPix "
@@ -1073,6 +1140,12 @@ class CloughTocherResampler:
         NaN in `hval` propagates to every sample whose triangle touches the
         NaN cell (through the vertex-gradient stencil, this reaches one
         Delaunay ring further than the triangle itself).
+
+        With ``regional=True``, a separate blended spherical cover is built
+        from the covered output cells. Inspect regional_inverse_diagnostics.
+        Constants are preserved up to roundoff; a field affine in one chart
+        need not be affine in the other charts. There is no single-plane
+        affine-exactness claim in regional mode.
 
         Args:
             hval: (K,) or (B, K) values on `self.cell_ids`.
