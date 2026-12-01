@@ -13,6 +13,7 @@ This module is designed for large N and batched values (B,N) on CUDA.
 """
 
 from typing import Any, Callable, Generic, Optional, Tuple, Dict
+from dataclasses import replace
 
 import math
 import numbers
@@ -1501,5 +1502,76 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             n_clipped_low=n_clipped_low,
             n_clipped_high=n_clipped_high,
             valid_weight_fraction=coverage,
+        )
+
+    @torch.no_grad()
+    def resample_subset(self, val: T_Array, out_cell_ids, **resample_kwargs) -> ResampleResults[T_Array]:
+        """Solve the complete local PSF domain, then return requested cells.
+
+        Build this operator **without constructor out_cell_ids**, using samples
+        from the tile and a sufficiently wide halo. Unlike restricting the
+        constructor's unknowns, this keeps halo cells in the forward model and
+        normalizations. All solver options are forwarded to :meth:`resample`;
+        no default is changed. Initial guesses must have this operator's K cells.
+
+        ``out_cell_ids`` must be a unique 1-D sequence of valid integer IDs in
+        this operator's level/indexing scheme. Results preserve the requested
+        order and input NumPy/Torch type; dtype, device and batch shape follow
+        :meth:`resample`. IDs absent
+        from the solved domain have NaN data and zero coverage; no fallback is
+        performed. The operator and its cached matrices are not modified.
+
+        CG histories and clipping counts describe the **complete solve domain**
+        (``self.cell_ids``), including halo cells. Coverage is cropped with data.
+        Likewise conservative=True constrains the complete solve, not the crop:
+        independent tiles are not guaranteed globally conservative or identical
+        to a global inversion. Validate halo size and preserve source area weights
+        when filtering a grid; recomputing automatic areas on a subset can change
+        the problem. A large input halo alone cannot fix constructor restriction.
+        """
+        if self.out_cell_ids is not None:
+            raise ValueError("Build the PSF solve domain without constructor out_cell_ids before resample_subset")
+        try:
+            requested = torch.as_tensor(out_cell_ids, device=self.device)
+        except (TypeError, ValueError, RuntimeError) as exc:
+            raise ValueError("out_cell_ids must be a 1-D sequence of integer HEALPix IDs") from exc
+        if requested.ndim != 1 or (requested.numel() and (
+                requested.is_floating_point() or requested.is_complex() or requested.dtype == torch.bool)):
+            raise ValueError("out_cell_ids must be a 1-D sequence of integer HEALPix IDs")
+        requested = requested.to(dtype=torch.long).clone()
+        if bool(((requested < 0) | (requested >= 12 * 4 ** self.level)).any()):
+            raise ValueError("out_cell_ids contains an ID outside the operator's HEALPix level")
+        if requested.unique().numel() != requested.numel():
+            raise ValueError("out_cell_ids must not contain duplicate IDs")
+
+        result = self.resample(val, **resample_kwargs)
+        sorted_ids, order = torch.sort(self.cell_ids)
+        positions = torch.searchsorted(sorted_ids, requested)
+        found = positions < self.K
+        if self.K:
+            safe = positions.clamp(max=self.K - 1)
+            found &= sorted_ids[safe] == requested
+            indices = order[safe[found]]
+        else:
+            indices = requested[:0]
+
+        def crop(array, fill):
+            if array is None:
+                return None
+            shape = (*array.shape[:-1], requested.numel())
+            if isinstance(array, torch.Tensor):
+                selected = torch.full(shape, fill, device=array.device, dtype=array.dtype)
+                selected[..., found] = array[..., indices]
+            else:
+                selected = np.full(shape, fill, dtype=array.dtype)
+                selected[..., found.cpu().numpy()] = array[..., indices.cpu().numpy()]
+            return selected
+
+        return replace(
+            result,
+            cell_ids=requested if isinstance(val, torch.Tensor) else requested.cpu().numpy(),
+            cell_data=crop(result.cell_data, float("nan")),
+            valid_weight_fraction=crop(result.valid_weight_fraction, 0.),
+            sample_count=crop(result.sample_count, 0),
         )
   

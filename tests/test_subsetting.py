@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import torch
 import healpix_geo
 
 from healpix_resample import (
@@ -203,22 +204,21 @@ def test_nearest_reassembly_matches_global(grid, parent_ids):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#54: per-parent-cell PSF resampling returns NaN where the global solve "
-        "gives a finite value; likely the remainder of #50 (PSFResampler NaN "
-        "fix, 2/4 done). strict=True means CI fails if this starts passing -- "
-        "remove the marker then."
-    ),
-)
 def test_psf_reassembly_matches_global_within_tolerance(grid, parent_ids):
+    """PSF keeps its local solve halo and original areas before cropping.
+
+    Positive damping and float64 isolate subsetting from #94. The original
+    numerical tolerance is retained; finite coverage is checked independently.
+    """
     lon, lat, val = grid
-    global_op = PSFResampler(lon_deg=lon, lat_deg=lat, level=LEVEL, threshold=0.3, verbose=False)
-    global_res = global_op.resample(val, lam=0.0, tol=1e-10, max_iter=300)
+    global_op = PSFResampler(lon_deg=lon, lat_deg=lat, level=LEVEL, threshold=0.3,
+                            dtype=torch.float64, verbose=False)
+    options = dict(lam=1e-3, tol=1e-10, max_iter=300)
+    global_res = global_op.resample(val, **options)
     global_by_id = dict(zip(global_res.cell_ids.tolist(), global_res.cell_data.tolist()))
 
-    checked_any = False
+    compared = set()
+    requested = set()
     for pid in parent_ids:
         sample_idx, out_ids = subset_for_parent_cell(
             lon, lat, parent_cell_id=int(pid), level_parent=LEVEL_PARENT, level=LEVEL,
@@ -226,23 +226,21 @@ def test_psf_reassembly_matches_global_within_tolerance(grid, parent_ids):
         )
         if len(sample_idx) == 0:
             continue
-        try:
-            local_op = PSFResampler(
-                lon_deg=lon[sample_idx], lat_deg=lat[sample_idx], level=LEVEL, out_cell_ids=out_ids,
-                threshold=0.3, verbose=False,
-            )
-        except RuntimeError:
-            # this parent cell's margin-filtered subset didn't pass the
-            # threshold anywhere -- not what this test is checking.
-            continue
-        local_res = local_op.resample(val[sample_idx], lam=0.0, tol=1e-10, max_iter=300)
+        requested.update(out_ids.tolist())
+        local_op = PSFResampler(
+            lon_deg=lon[sample_idx], lat_deg=lat[sample_idx], level=LEVEL,
+            area=global_op.area[sample_idx], threshold=0.3, dtype=torch.float64, verbose=False,
+        )
+        local_res = local_op.resample_subset(val[sample_idx], out_ids, **options)
 
         for cid, val_local in zip(local_res.cell_ids.tolist(), local_res.cell_data.tolist()):
             if cid in global_by_id:
-                checked_any = True
+                compared.add(cid)
+                assert np.isfinite(val_local), f"artificial NaN in supported cell {cid}"
                 np.testing.assert_allclose(val_local, global_by_id[cid], rtol=1e-2, atol=1e-2)
 
-    assert checked_any, "no overlapping cells were actually compared -- test config needs adjusting"
+    assert compared == requested.intersection(global_by_id)
+    assert len(compared) == 390, "the fixture must exercise every shared cell"
 
 
 # ─────────────────────────────────────────────────────────────────────────────

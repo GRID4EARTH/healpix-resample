@@ -49,3 +49,17 @@ The separate local/global PSF equality test remains an explicit expected
 failure: independent inversions need a scientifically justified margin and
 accuracy contract, not a relaxed assertion. This PR resolves only the
 demonstrated GroupBy defect and does not claim the PSF question is solved.
+
+## PSF solve-then-crop follow-up
+
+The new draft implements `PSFResampler.resample_subset`: build a natural local
+PSF solve domain from halo-filtered samples, then select the requested output
+cells after solving. Preserve original source-area weights when filtering.
+Constructor out_cell_ids still restricts unknowns and is intentionally not
+reinterpreted; the new method rejects such an already restricted operator.
+No PSF defaults change. See [issue-54-implementation.md](issue-54-implementation.md)
+for the regression evidence, tests and numerical contract. The original PSF
+xfail is replaced by a stable, area-preserving solve-then-crop test using its
+original comparison tolerances and explicit finite-coverage checks. Independent
+local solves are not promised to equal a global inversion for arbitrary halos.
+Issue closure and merge remain outside this draft's authorization.
