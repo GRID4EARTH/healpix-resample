@@ -1,0 +1,45 @@
+{
+  "pangeo_commit": "611bcfab0b4596d8f7b35c9c17148d58607bed43",
+  "input_sha256": {
+    "tide.nc": "b6e0e21ee340050c60f1e735346b7684eff2545a589f25689c278f08295bcd76",
+    "dst.csv": "526e63cda0d503c83627f989642a30c88061fefcd872563936bbc4ad9ab0c2c6",
+    "tagging_events.csv": "e2ec4b3a084b72e4e0b721e6ecdad1d92706b9a46f1a5e7903b983ca3c17eaae"
+  },
+  "source_sha256": "529d4103ae523ce61541cd8bf750e23087a4d9e37f592887f05af93ab5f1e11f",
+  "torch": "2.15.0+cpu",
+  "numpy": "2.5.5",
+  "hours": 259,
+  "tide_hours": 70,
+  "measurements": [
+    {
+      "dtype": "torch.float32",
+      "samples": 42240,
+      "cells": 43008,
+      "nonfinite": 0,
+      "minimum": -0.0060850526206195354,
+      "maximum": 0.009319472126662731,
+      "raw_negative_count": 630265,
+      "ocean_daily_minimum": -3.674721301649697e-05,
+      "longitude_invariance": "exact, including missing values",
+      "explicit_clip": "exact maximum(raw, 0), including missing values"
+    },
+    {
+      "dtype": "torch.float64",
+      "samples": 42240,
+      "cells": 43008,
+      "nonfinite": 0,
+      "minimum": -0.006085059017832139,
+      "maximum": 0.009319848730584635,
+      "raw_negative_count": 1015675,
+      "ocean_daily_minimum": -3.674711510899846e-05,
+      "longitude_invariance": "exact, including missing values",
+      "explicit_clip": "exact maximum(raw, 0), including missing values"
+    }
+  ],
+  "limitations": [
+    "Reconstructed PR #277 run, not the reporter's frozen failing store.",
+    "Raw CT before gap fallback, negative replacement or clipping.",
+    "Ocean summaries exclude land using the wrapper's 0.5 mask threshold.",
+    "Float64 is a precision control, not a positivity guarantee."
+  ]
+}

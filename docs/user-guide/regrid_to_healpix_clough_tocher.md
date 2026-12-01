@@ -200,6 +200,19 @@ This is the operator behind `method="clough_tocher"` of
 
 ## Notes and practical tips
 
+- For a regional plot crossing zero, an axis in `[0, 360)` can compress the
+  region into two apparent bands at opposite ends. Plot the same locations in
+  a continuous regional interval, such as `[-180, 180)` for the English Channel
+  or `[179, 181]` near the antimeridian. For example, -181 and 179 degrees name
+  the same location; changing the plotting convention requires no duplicated
+  source data. This display choice does not make interpolation global.
+- Barycentric coordinates use direct signed 2-D determinants to avoid the
+  loss of area caused by Gram normal equations on thin triangles. This improves
+  numerical stability, including explicit float32 operation; it does not
+  guarantee accuracy for degenerate triangles or prevent ordinary cubic
+  overshoot. For nonnegative variables, opt in to `clip=(0, None)` when that
+  bound is appropriate. Keep signed variables unbounded unless their own
+  physical meaning supplies a bound.
 - No benefit over `BicubicResampler`/`BilinearResampler` on a perfectly affine field — all interpolate a
   plane exactly; the advantage shows up on fields with genuine curvature.
 - Cells outside the sample convex hull are silently excluded from `cell_ids`, not given a garbage
