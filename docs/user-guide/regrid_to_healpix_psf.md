@@ -352,9 +352,11 @@ res = op.resample_vector(u, v, lam=0.03, lam_div=10.0, lam_curl=10.0)
 The matrices come from healpix-analyse's `HealPixDivCurl.sparse_matrix()`
 (healpix-analyse#158, not released yet); meanwhile pass your own with
 `divcurl=(D, C)`: torch sparse `(K, 2K)` acting on `(u, v)` (all `u`, then all
-`v`) at `op.cell_ids`, per radian. On a test cap with a masked half, a weight
-of 10 cut the spurious divergence by 2.7 times with no change in error, for 9
-times more iterations; a weight of 100 cut it by 14 times, for 24 times more.
+`v`) at `op.cell_ids`, per radian. On a test cap at level 8 with a masked half,
+with healpix-analyse's matrices, a weight of 10 cut the spurious divergence (as
+that smoothed operator measures it) by 5.5 times with no change in error, for 9
+times more iterations. Grid-scale divergence, below the operator's smoothing,
+is hardly penalised.
 With a penalty, only `lam`, `max_iter`, `tol` and `min_valid_weight` are
 accepted, and `resample_vector_subset` is not available.
 

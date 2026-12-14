@@ -228,3 +228,68 @@ def test_default_matrices_need_healpix_analyse_158(setup):
     u = v = np.zeros(op.N)
     with pytest.raises(ImportError, match="healpix-analyse"):
         op.resample_vector(u, v, lam=0.03, lam_div=1.0)
+
+
+def _real_divcurl_or_skip():
+    try:
+        from healpix_analyse import HealPixDivCurl
+    except ImportError:
+        pytest.skip("healpix-analyse is not installed")
+    if not hasattr(HealPixDivCurl, "sparse_matrix"):
+        pytest.skip("healpix-analyse has no HealPixDivCurl.sparse_matrix() (healpix-analyse#158)")
+
+
+@pytest.mark.parametrize("field", ["rotation", "gradient"])
+def test_real_matrices_agree_with_the_stand_in(setup, field):
+    """Column order (all u, then all v), east/north signs and units (per
+    radian) of healpix-analyse's matrices, on fields with known divergence
+    and curl. Measured with healpix-analyse#161: 95 % of the cells within
+    3e-4 of the exact value; up to 6 % at the four cells next to the pole."""
+    _real_divcurl_or_skip()
+    from healpix_resample.psf import _healpix_analyse_divcurl
+
+    op, _, _, (clon, clat) = setup
+    D, C = _healpix_analyse_divcurl(op, op.cell_ids)
+    assert tuple(D.shape) == (op.K, 2 * op.K)
+    _, _, xc = _frames(clon, clat)
+    s = np.sin(np.radians(clat))
+    if field == "rotation":     # div 0, curl 2 sin(lat)
+        vec, div, curl = np.cross([0.0, 0.0, 1.0], xc), 0 * s, 2 * s
+    else:                       # gradient of z: div -2 sin(lat), curl 0
+        vec, div, curl = np.array([0.0, 0.0, 1.0]) - xc[:, 2:] * xc, -2 * s, 0 * s
+    u, v = _en(vec, clon, clat)
+    ids = op.cell_ids.numpy().astype(np.uint64)
+    nb2 = np.asarray(hgn.kth_neighbourhood(ids, LEVEL, 2))
+    inner = np.all((nb2 < 0) | np.isin(nb2, ids.astype(np.int64)), axis=1)
+    err = np.hypot(_apply(D, u, v) - div, _apply(C, u, v) - curl)[inner] / 2
+    assert np.percentile(err, 95) < 1e-3
+    assert err.max() < 0.1
+
+
+def test_real_matrices_in_the_fit(setup):
+    """lam_div with the default matrices (divcurl=None) near a coast.
+    Measured with healpix-analyse#161, divergence as the real operator sees
+    it: 0.0071 without penalty, 0.0013 at weight 10 (447 iterations), same
+    error. The narrower stand-in stencil sees almost no change (0.0150 to
+    0.0139): the smoothed operator does not penalise grid-scale divergence."""
+    _real_divcurl_or_skip()
+    from healpix_resample.psf import _healpix_analyse_divcurl
+    op, dc, (lon, lat), (clon, clat) = setup
+    _, _, xs = _frames(lon, lat)
+    _, _, xc = _frames(clon, clat)
+    axis = np.random.default_rng(3).normal(size=3)
+    us, vs = _en(np.cross(axis, xs), lon, lat)
+    land = _coast(lon, lat)
+    us, vs = np.where(land, np.nan, us), np.where(land, np.nan, vs)
+    ut, vt = _en(np.cross(axis, xc), clon, clat)
+    kw = dict(lam=0.03, min_valid_weight=0.5, max_iter=1000)
+    base = op.resample_vector(us, vs, **kw)
+    pen = op.resample_vector(us, vs, lam_div=10.0, **kw)
+    D = _healpix_analyse_divcurl(op, op.cell_ids)[0]
+    bad = (~np.isfinite(base.u)).astype(float)
+    ok = _interior(op) & (_apply(D.abs(), bad, bad) == 0)
+    fill = lambda a: np.where(np.isfinite(a), a, 0.0)
+    q = lambda r: np.sqrt(np.mean(_apply(D, fill(r.u), fill(r.v))[ok] ** 2))
+    assert q(pen) < 0.3 * q(base)
+    err = lambda r: np.sqrt(np.nanmean((r.u - ut) ** 2 + (r.v - vt) ** 2))
+    assert err(pen) < 1.1 * err(base)
