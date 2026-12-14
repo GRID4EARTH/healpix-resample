@@ -488,6 +488,16 @@ conservation subsolves. This default change was explicitly approved; use
 `precision_aware=False` when reproducing historical stopping behavior.
 
 
+### Batches: each row stops on its own tolerance (#151)
+
+When `resample` fits several rows in one call (levels, times, or the three
+components of `resample_vector`), each row stops when its residual is below `tol`
+times its own right-hand side. Before, all rows stopped together on the norm of
+the whole batch, so a small row next to a large one stopped short of its own
+tolerance and raised `PSFConvergenceWarning`. One-row calls are unchanged, bit
+for bit; batched results change in their last digits, and `precision_aware=False`
+reproduces historical stopping bit for bit for one row only.
+
 ### Convergence warnings
 
 Every public PSF call checks numerical convergence, including when
