@@ -125,10 +125,11 @@ class VectorResampleResults(Generic[T_Array]):
 
     Attributes
     ----------
-    u, v : numpy.ndarray or torch.Tensor
-        Eastward and northward components on the HEALPix cells, ``(B, K)``
-        or ``(K,)``, in the local frame of each cell (geodetic east/north on
-        WGS84).
+    u : numpy.ndarray or torch.Tensor
+        Eastward component on the HEALPix cells, ``(B, K)`` or ``(K,)``, in
+        the local frame of each cell (geodetic east on WGS84).
+    v : numpy.ndarray or torch.Tensor
+        Northward component, same shape and frame as ``u``.
     cell_ids : numpy.ndarray or torch.Tensor
         HEALPix cell ids, ``(K,)``.
     radial : numpy.ndarray or torch.Tensor
@@ -140,11 +141,13 @@ class VectorResampleResults(Generic[T_Array]):
         Per batch row, number of returned cells whose speed exceeds the
         largest speed among the valid input samples (beyond rounding):
         the vector counterpart of ``n_clipped_high``, a count, not a clip.
-    cg_residual_norms, cg_niters :
+    cg_residual_norms : numpy.ndarray or torch.Tensor or None
         As in :class:`ResampleResults`, for the ``3 * B`` component rows of
         the solve (rows ``3 b``, ``3 b + 1``, ``3 b + 2`` are the x, y, z
         components of field ``b``), restricted to rows with valid samples.
-    valid_weight_fraction : optional
+    cg_niters : numpy.ndarray or torch.Tensor or None
+        As in :class:`ResampleResults`, for the same solve.
+    valid_weight_fraction : numpy.ndarray or torch.Tensor or None
         As in :class:`ResampleResults`, one per field (the three components
         share the sample mask).
     """
