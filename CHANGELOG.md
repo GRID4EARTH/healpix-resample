@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PSF: optional divergence and curl penalty in `resample_vector` (`lam_div`, `lam_curl`,
+  off by default; matrices from healpix-analyse#158 or `divcurl=(D, C)`) (#149).
 - PSF: `resample_vector(u, v)` and `resample_vector_subset` resample tangent
   vectors through their three Cartesian components, then project them on the
   east/north frame of each cell (geodetic on WGS84), with a joined NaN mask, the

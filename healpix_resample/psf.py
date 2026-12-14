@@ -1676,6 +1676,9 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         clip=None,
         conservative: bool = False,
         x0: Optional[torch.Tensor] = None,
+        lam_div: float = 0.0,
+        lam_curl: float = 0.0,
+        divcurl=None,
         **resample_kwargs,
     ) -> VectorResampleResults[T_Array]:
         """Resample a tangent vector field given by its east and north components.
@@ -1720,6 +1723,27 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 plane.
             x0: optional initial guess for the deltas of the three Cartesian
                 components around their reference field, ``(B, 3, K)``.
+            lam_div, lam_curl: optional weights of a penalty on the
+                divergence and the curl of the result (#149), ``0`` (off)
+                by default. The fit then minimises, besides the data misfit
+                and ``lam`` times the damping,
+                ``lam_div |s div h|^2 + lam_curl |s curl h|^2``, with ``s``
+                the angular size of a cell (so the weights are
+                dimensionless, like ``lam``) and the same cell weights as
+                the damping. The whole field is penalised, not only what the
+                fit adds to the kernel average. Cells with a neighbour
+                outside the solved cells, or masked in that field (NaN
+                samples, ``min_valid_weight``), carry no penalty. With a penalty,
+                only ``lam``, ``max_iter``, ``tol`` and ``min_valid_weight``
+                are accepted, and the subset form is not available.
+            divcurl: the divergence and curl matrices for the penalty, a pair
+                ``(D, C)`` of torch sparse ``(K, 2K)`` matrices acting on
+                ``(u, v)`` (all ``u``, then all ``v``) at the cells of the
+                operator, in ``op.cell_ids`` order, per radian (unit
+                sphere). ``None``: taken from healpix-analyse's
+                ``HealPixDivCurl.sparse_matrix()``, proposed in
+                healpix-analyse#158 (an ``ImportError`` says so if the
+                installed version has no such method).
             **resample_kwargs: ``lam`` (or ``damping``), ``max_iter``,
                 ``tol``, ``jacobi``, ``min_valid_weight``,
                 ``return_coverage``, ``precision_aware``, ``max_outer``:
@@ -1765,8 +1789,18 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
 
         if x0 is not None:
             x0 = torch.as_tensor(x0).to(self.device, dtype=self.dtype).reshape(3 * B, -1)
+        penalised = float(lam_div) != 0 or float(lam_curl) != 0
+        if float(lam_div) < 0 or float(lam_curl) < 0:
+            raise ValueError("lam_div and lam_curl must be >= 0")
+        if not penalised and divcurl is not None:
+            raise ValueError("divcurl is used only with lam_div > 0 or lam_curl > 0")
         kwargs = dict(resample_kwargs, x0=x0)
-        if out_cell_ids is None:
+        if penalised:
+            if out_cell_ids is not None:
+                raise NotImplementedError(
+                    "resample_vector_subset does not support lam_div / lam_curl yet")
+            res = self._penalised_vector_fit(rows, B, float(lam_div), float(lam_curl), divcurl, **kwargs)
+        elif out_cell_ids is None:
             res = self.resample(rows, **kwargs)
         else:
             res = self.resample_subset(rows, out_cell_ids, **kwargs)
@@ -1811,6 +1845,134 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             valid_weight_fraction=coverage,
         )
 
+    def _divcurl_penalty(self, lam_div: float, lam_curl: float, divcurl):
+        """``(Q, Q_t, row_weight)`` of the penalty ``|Q (u, v)|^2_W``:
+        the scaled divergence and curl rows of the interior cells,
+        stacked (#149)."""
+        K = self.K
+        cell_ids = self.cell_ids
+        if divcurl is None:
+            divcurl = _healpix_analyse_divcurl(self, cell_ids)
+        D, C = divcurl
+        mats = []
+        for name, m in (("divergence", D), ("curl", C)):
+            m = m.to(self.device, dtype=torch.float64)
+            if not m.is_sparse:
+                m = m.to_sparse()
+            m = m.coalesce()
+            if tuple(m.shape) != (K, 2 * K):
+                raise ValueError(f"the {name} matrix must have shape ({K}, {2 * K}), got {tuple(m.shape)}")
+            mats.append(m)
+        # cells with every neighbour among the solved cells
+        ids = cell_ids.detach().cpu().numpy().astype(np.int64)
+        scheme = healpix_geo.nested if self.nest else healpix_geo.ring
+        nb = np.asarray(scheme.neighbours(ids.astype(np.uint64), self.level))
+        interior = np.all((nb < 0) | np.isin(nb, ids), axis=1)
+        interior = torch.as_tensor(interior, device=self.device)
+        cell = math.sqrt(4 * math.pi / (12 * 4 ** self.level))   # angular size of a cell
+        parts, weights = [], []
+        w = self.cell_weight.to(torch.float64) if self.cell_weight is not None else torch.ones(K, dtype=torch.float64, device=self.device)
+        for lam_x, m in ((lam_div, mats[0]), (lam_curl, mats[1])):
+            if lam_x == 0:
+                continue
+            r, c = m.indices()
+            keep = interior[r]
+            parts.append((r[keep], c[keep], m.values()[keep] * (cell * math.sqrt(lam_x))))
+            weights.append(w)
+        rows = torch.cat([p[0] + i * K for i, p in enumerate(parts)])
+        cols = torch.cat([p[1] for p in parts])
+        vals = torch.cat([p[2] for p in parts])
+        Q = torch.sparse_coo_tensor(torch.stack([rows, cols]), vals,
+                                    size=(K * len(parts), 2 * K)).coalesce().to_sparse_csr()
+        Q_t = torch.sparse_coo_tensor(torch.stack([cols, rows]), vals,
+                                      size=(2 * K, K * len(parts))).coalesce().to_sparse_csr()
+        return Q, Q_t, torch.cat(weights), interior
+
+    def _penalised_vector_fit(self, rows, B: int, lam_div: float, lam_curl: float, divcurl,
+                              *, lam: float = 0.0, max_iter: int = 200, tol: float = 1e-6,
+                              min_valid_weight: float = 0.0, x0=None, **unsupported):
+        """The fit of the three Cartesian components of ``B`` fields with the
+        divergence / curl penalty (#149). The penalty couples the three
+        components of a field, so each field is one Conjugate Gradient row of
+        length ``3 K`` (in the Dx inner product, repeated per component)."""
+        if unsupported:
+            raise ValueError(
+                "with lam_div / lam_curl, resample_vector accepts only lam, max_iter, tol "
+                f"and min_valid_weight; got {sorted(unsupported)}")
+        K, N = self.K, self.N
+        Q, Q_t, qw, _ = self._divcurl_penalty(lam_div, lam_curl, divcurl)
+        frames = self._cell_frames(self.cell_ids)[:2]                     # (2, 3, K): east, north
+        w = (self.cell_weight if self.cell_weight is not None
+             else torch.ones(K, dtype=self.dtype, device=self.device)).to(torch.float64)
+        w3 = w.repeat(3)
+
+        def to_uv(h):                       # (B, 3K) -> (B, 2K)
+            h = h.reshape(-1, 3, K)
+            return torch.cat([(h * frames[0]).sum(1), (h * frames[1]).sum(1)], dim=1)
+
+        def from_uv(g):                     # adjoint of to_uv (Euclidean): (B, 2K) -> (B, 3K)
+            gu, gv = g[:, :K], g[:, K:]
+            return (gu[:, None, :] * frames[0] + gv[:, None, :] * frames[1]).reshape(-1, 3 * K)
+
+
+        def penalty(h):                     # Dx^-1 P^T Q^T W Q P h
+            q = (Q @ to_uv(h).T).T * row_w
+            return from_uv((Q_t @ q.T).T) / w3
+
+        y = rows.to(torch.float64)
+        valid = torch.isfinite(y)
+        y0 = torch.where(valid, y, torch.zeros_like(y))
+        M_t, MT_t = self._cg_transposes()
+        M_op = self.M if M_t is None else None
+        MT_op = self.MT if MT_t is None else None
+        dt = self.dtype
+
+        def M_(v):
+            return _rmatmul(v.to(dt), M_op, M_t).to(torch.float64)
+
+        def MT_(v):
+            return _rmatmul(v.to(dt), MT_op, MT_t).to(torch.float64)
+
+        x_ref = M_(y0)                                                    # (3B, K)
+        mask = valid.to(torch.float64)
+        total = M_(torch.ones((1, N), dtype=torch.float64, device=self.device))
+        share = M_(mask) / torch.where(total > 0, total, torch.ones_like(total))
+        x_ref = x_ref / torch.where(share > 0, share, torch.ones_like(share))
+        low = (share <= 0) | (share < float(min_valid_weight) - 100 * torch.finfo(dt).eps)
+        low = low & (total > 0)
+        # A masked cell is outside the domain of its field: no penalty on a
+        # cell whose stencil reaches one (per field; the three component rows
+        # share one mask).
+        out = (low | ~valid.any(dim=1, keepdim=True)).reshape(B, 3, K)[:, 0].to(torch.float64)
+        Q_abs = torch.sparse_csr_tensor(Q.crow_indices(), Q.col_indices(), Q.values().abs(), size=Q.shape)
+        reach = (Q_abs @ torch.cat([out, out], dim=1).T).T > 0          # (B, rows)
+        row_w = torch.where(reach, torch.zeros_like(reach, dtype=torch.float64), qw[None, :])
+
+        def A_mv(d):                        # d: (B, 3K)
+            r = d.reshape(-1, K)
+            fit = M_(MT_(r) * mask).reshape(-1, 3 * K)
+            return fit + lam * d + penalty(d)
+
+        xr = x_ref.reshape(-1, 3 * K)
+        b = M_((y0 - MT_(x_ref)) * mask).reshape(-1, 3 * K) - penalty(xr)
+        x0 = None if x0 is None else x0.to(torch.float64).reshape(-1, 3 * K)
+        delta, info = conjugate_gradient(A_mv, b, x0=x0, max_iter=max_iter, tol=tol,
+                                         verbose=self.verbose, weight=w3)
+        h = (xr + delta).reshape(-1, K)
+        h = torch.where(low, torch.full_like(h, float("nan")), h)
+        h = torch.where(valid.any(dim=1, keepdim=True), h, torch.full_like(h, float("nan")))
+        r = b - A_mv(delta)
+        rel = torch.sqrt((r * r) @ w3) / torch.sqrt((b * b) @ w3).clamp_min(torch.finfo(torch.float64).tiny)
+        bad = torch.nonzero(rel > 10 * tol).reshape(-1).tolist()
+        if bad:
+            warnings.warn(
+                f"penalised vector fit: fields {bad} did not reach tol={tol} in "
+                f"{int(info['niters'])} iterations (relative residual {float(rel.max()):.2e})",
+                PSFConvergenceWarning, stacklevel=3)
+        from types import SimpleNamespace
+        return SimpleNamespace(cell_data=h.to(dt), cell_ids=self.cell_ids, valid_weight_fraction=None,
+                               cg_residual_norms=info["residual_norms"], cg_niters=info["niters"])
+
     @torch.no_grad()
     def resample_vector_subset(self, u: T_Array, v: T_Array, out_cell_ids, **kwargs) -> VectorResampleResults[T_Array]:
         """:meth:`resample_vector` on the complete local solve domain, then
@@ -1818,6 +1980,26 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         (same requirements on the operator and on ``out_cell_ids``). Cells
         absent from the solved domain are NaN in ``u``, ``v`` and ``radial``."""
         return self.resample_vector(u, v, _out_cell_ids=out_cell_ids, **kwargs)
+
+
+def _healpix_analyse_divcurl(op: "PSFResampler", cell_ids: torch.Tensor):
+    """Divergence and curl matrices from healpix-analyse (healpix-analyse#158),
+    per radian, acting on ``(u, v)`` with all ``u`` then all ``v``."""
+    try:
+        from healpix_analyse import HealPixDivCurl
+    except ImportError as exc:
+        raise ImportError(
+            "lam_div / lam_curl need healpix-analyse for the divergence and curl "
+            "matrices; install it or pass divcurl=(D, C)") from exc
+    if not hasattr(HealPixDivCurl, "sparse_matrix"):
+        raise ImportError(
+            "lam_div / lam_curl need HealPixDivCurl.sparse_matrix() (healpix-analyse#158), "
+            "which the installed healpix-analyse does not have; pass divcurl=(D, C) meanwhile")
+    if not op.nest:
+        raise ValueError("the healpix-analyse divergence and curl need NESTED cell ids (nest=True)")
+    dc = HealPixDivCurl(op.level, cell_ids=cell_ids.detach().cpu().numpy(), ellipsoid=op.ellipsoid,
+                        radius_m=1.0, dtype=torch.float64, device=op.device)
+    return dc.sparse_matrix()
 
 
 def _tangent_frames(lon_rad: torch.Tensor, lat_rad: torch.Tensor) -> torch.Tensor:
