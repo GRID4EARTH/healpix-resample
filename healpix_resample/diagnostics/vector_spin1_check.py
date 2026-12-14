@@ -28,9 +28,10 @@ Backends
     A direct-sum stand-in for small degrees (``lmax`` up to about 16),
     exact by construction, for tests and for checking this script: the E
     and B coefficients are those of the velocity potential and the stream
-    function (``u = ∂λψ/cosφ − ∂φχ``, ``v = ∂φψ + ∂λχ/cosφ`` on the unit
-    sphere). Its normalisation differs from ``RingSHT``'s by a factor
-    ``sqrt(l(l+1))``; only ratios are reported, so the two agree.
+    function, ``V = ∇χ + k × ∇ψ`` on the unit sphere
+    (``u = ∂λχ/cosφ − ∂φψ``, ``v = ∂φχ + ∂λψ/cosφ``), as ``RingSHT``. ``RingSHT`` returns ``sqrt(l(l+1))`` times these coefficients
+    (checked: same field to 4e-10 at degree 8); only ratios are reported,
+    so the two agree.
 """
 from __future__ import annotations
 
@@ -123,9 +124,10 @@ class RingSHTGrid:
     """Spin-1 transforms at given points through ``RingSHT`` (the API
     proposed in healpix-analyse#156)."""
 
-    def __init__(self, lon, lat, lmax: int):
+    def __init__(self, lon, lat, lmax: int, n_iter: int = 10):
         RingSHT = require_ring_spin1()
         self.lmax = int(lmax)
+        self.n_iter = int(n_iter)   # analysis iterations: n_iter=0 is approximate off the HEALPix grid
         self.sht = RingSHT.from_latlon(np.asarray(lat), np.asarray(lon), self.lmax)
 
     def synthesis(self, almE, almB):
@@ -133,7 +135,7 @@ class RingSHTGrid:
         return _numpy(u), _numpy(v)
 
     def analysis(self, u, v):
-        E, B = self.sht.map2alm_spin(torch.as_tensor(u), torch.as_tensor(v))
+        E, B = self.sht.map2alm_spin(torch.as_tensor(u), torch.as_tensor(v), n_iter=self.n_iter)
         return _numpy(E), _numpy(B)
 
 
