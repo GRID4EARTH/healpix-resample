@@ -379,8 +379,9 @@ cell_ids = op.get_cell_ids()
 ## Diagnosing sparse-input instability (#94)
 
 Defaults remain `lam=0`, `clip=None`, `tol=1e-8`, and `max_iter=100`.
-The existing `UnderdeterminedPSFWarning` checks `K > N` without damping or
-bounds; it does not estimate conditioning or account for per-row missing data.
+`UnderdeterminedPSFWarning` checks `K > N` without damping, with or without
+bounds (bounds hold only the cells that reach them, #153); it does not estimate
+conditioning or account for per-row missing data.
 Even `K <= N` does not guarantee independent observations.
 
 The exact nonconstant reproducer and a precision/iteration comparison can be run
@@ -409,6 +410,35 @@ staying within bounds does not prove a good fit either.
 Precision-aware stopping now addresses this reproduced default float32 divergence.
 It does not resolve underdetermination or certify scientifically meaningful output.
 Issue #94 remains open for review and broader validation.
+
+### Source coarser than the target (#153)
+
+ERA5 comes on the N320 reduced Gaussian grid: 542 080 points about 31 km apart.
+HEALPix level 8 has 786 432 cells about 25.5 km wide, so there are about 1.45
+cells per sample. With `lam=0` the fit has no unique answer: on an N320-like grid
+it did not converge in 100 iterations and returned −20 to 27 for a 0/1 field.
+
+Recommended for such a source:
+
+| Setting | Value |
+|---|---|
+| `lam` | `0.03` (0.1 also works: fewer iterations, closer to the kernel average) |
+| `clip` | the physical bounds of the field, if it has any |
+| `conservative` | `True` for fluxes and precipitation |
+| `Npt`, `sigma_m`, `threshold` | defaults |
+| `tol`, `max_iter` | `1e-6`, `100` for float32 |
+
+Measured on the real code (float32, CPU) for a 0/1 field: `lam=0.03` converged in
+35 iterations, with values from −0.82 to 1.88; adding `clip=(0, 1)` kept them in
+[0, 1]. In an emulation of the same operator, the damped fit was no more accurate
+than the kernel-weighted average for fields sampled at points. Reproduce with:
+
+```bash
+python -m healpix_resample.diagnostics.coarse_source --level 8 --output coarse.json
+```
+
+The grid of this script approximates N320 (about 1 % more points). The defaults
+of `resample` do not change.
 
 ### Precision-aware stopping (PSF default)
 

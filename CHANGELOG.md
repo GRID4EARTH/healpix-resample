@@ -71,6 +71,10 @@
   instead of Gram normal equations. This avoids cancellation that produced
   nonfinite or inaccurate weights for representable thin triangles, particularly
   in float32. This does not impose positivity or change `clip=None`.
+- PSF: `UnderdeterminedPSFWarning` is now also raised when `clip` is set (with
+  `lam=0` and more cells than samples): bounds do not make the fit unique. Values
+  are unchanged. New user-guide section and `diagnostics.coarse_source` script for a
+  source coarser than the target (ERA5 N320 to level 8: `lam=0.03`) (#153).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
