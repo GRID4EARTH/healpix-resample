@@ -1690,7 +1690,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
            ``c_i = E_i (u_i, v_i)``. Each component is a true scalar on the
            sphere, independent of any local frame.
         2. **Solve** the three components with the scalar fit of
-           :meth:`resample` (same operator, same ``lam``, same weighted
+           ``resample`` (same operator, same ``lam``, same weighted
            Conjugate Gradient), as ``3 * B`` rows of one call.
         3. **Project** at each cell centre: ``(u_j, v_j) = E_j^T h_j``. The
            part of ``h_j`` along the outward normal ``n_j`` is not part of a
@@ -1710,7 +1710,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             u, v: eastward and northward components, ``(B, N)`` or ``(N,)``,
                 same shape. A sample where either component is NaN is
                 missing for both: the three Cartesian rows share one mask,
-                and :meth:`resample`'s NaN handling (``min_valid_weight``)
+                and ``resample``'s NaN handling (``min_valid_weight``)
                 then masks the same cells in ``u``, ``v`` and ``radial``.
             clip: not supported (must be ``None``). Box bounds on components
                 depend on the frame; bound the speed afterwards if needed,
@@ -1723,9 +1723,9 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             **resample_kwargs: ``lam`` (or ``damping``), ``max_iter``,
                 ``tol``, ``jacobi``, ``min_valid_weight``,
                 ``return_coverage``, ``precision_aware``, ``max_outer``:
-                as in :meth:`resample`.
+                as in ``resample``.
 
-        Warnings from :meth:`resample` (``UnderdeterminedPSFWarning``,
+        Warnings from ``resample`` (``UnderdeterminedPSFWarning``,
         ``PSFConvergenceWarning``) apply; the batch rows they name are the
         ``3 * B`` component rows (``3 b`` to ``3 b + 2`` for field ``b``).
 
