@@ -126,6 +126,7 @@ All resamplers return a :class:`~healpix_resample.base.ResampleResults` dataclas
    :toctree: generated
 
    healpix_resample.base.ResampleResults
+   healpix_resample.base.VectorResampleResults
 
 Internals
 ---------
