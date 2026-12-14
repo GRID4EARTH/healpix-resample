@@ -117,3 +117,45 @@ class ResampleResults(Generic[T_Array]):
     sample_count: T_Array | None = field(default=None, kw_only=True)
 
     valid_weight_fraction: T_Array | None = field(default=None, kw_only=True)
+
+
+@dataclass(frozen=True)
+class VectorResampleResults(Generic[T_Array]):
+    """Results of :meth:`~healpix_resample.PSFResampler.resample_vector`.
+
+    Attributes
+    ----------
+    u : numpy.ndarray or torch.Tensor
+        Eastward component on the HEALPix cells, ``(B, K)`` or ``(K,)``, in
+        the local frame of each cell (geodetic east on WGS84).
+    v : numpy.ndarray or torch.Tensor
+        Northward component, same shape and frame as ``u``.
+    cell_ids : numpy.ndarray or torch.Tensor
+        HEALPix cell ids, ``(K,)``.
+    radial : numpy.ndarray or torch.Tensor
+        Component of the fitted Cartesian vector along the outward normal of
+        each cell, same shape as ``u``. The tangent field has none; it is the
+        part of the fit that the projection on the tangent plane discards.
+        Small compared with the speed where the samples constrain the cell.
+    n_speed_above_input : numpy.ndarray or torch.Tensor
+        Per batch row, number of returned cells whose speed exceeds the
+        largest speed among the valid input samples (beyond rounding):
+        the vector counterpart of ``n_clipped_high``, a count, not a clip.
+    cg_residual_norms : numpy.ndarray or torch.Tensor or None
+        As in :class:`ResampleResults`, for the ``3 * B`` component rows of
+        the solve (rows ``3 b``, ``3 b + 1``, ``3 b + 2`` are the x, y, z
+        components of field ``b``), restricted to rows with valid samples.
+    cg_niters : numpy.ndarray or torch.Tensor or None
+        As in :class:`ResampleResults`, for the same solve.
+    valid_weight_fraction : numpy.ndarray or torch.Tensor or None
+        As in :class:`ResampleResults`, one per field (the three components
+        share the sample mask).
+    """
+    u: T_Array
+    v: T_Array
+    cell_ids: T_Array
+    radial: T_Array
+    n_speed_above_input: T_Array
+    cg_residual_norms: T_Array | None = None
+    cg_niters: T_Array | None = None
+    valid_weight_fraction: T_Array | None = field(default=None, kw_only=True)

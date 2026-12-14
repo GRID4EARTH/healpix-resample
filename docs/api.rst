@@ -72,6 +72,17 @@ See the parent-cell guide for source-area preservation and halo validation.
 
 .. automethod:: healpix_resample.PSFResampler.resample_subset
 
+PSF tangent vectors
+~~~~~~~~~~~~~~~~~~~
+
+Winds, currents and sea-ice velocity given by their east and north components
+are resampled as vectors, through their three Cartesian components, then
+projected on the frame of each cell. See the PSF user guide.
+
+.. automethod:: healpix_resample.PSFResampler.resample_vector
+
+.. automethod:: healpix_resample.PSFResampler.resample_vector_subset
+
 HEALPix to UTM
 --------------
 
@@ -110,6 +121,7 @@ All resamplers return a :class:`~healpix_resample.base.ResampleResults` dataclas
    :toctree: generated
 
    healpix_resample.base.ResampleResults
+   healpix_resample.base.VectorResampleResults
 
 Internals
 ---------
