@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- PSF: `diagnostics.vector_spin1_check` compares the vector mode with spin-1
+  transforms (error per latitude band, transfer and coherence per degree for E and B).
+  The default backend needs healpix-analyse#156; a direct-sum stand-in runs without it (#152).
 - PSF: `resample_vector(u, v)` and `resample_vector_subset` resample tangent
   vectors through their three Cartesian components, then project them on the
   east/north frame of each cell (geodetic on WGS84), with a joined NaN mask, the

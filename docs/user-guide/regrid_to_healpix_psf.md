@@ -335,6 +335,19 @@ near the pole.
 Batch-row numbers in `PSFConvergenceWarning` refer to the component rows (`3 b`
 to `3 b + 2` for field `b`).
 
+To compare the vector mode with spin-1 spherical-harmonic transforms on a
+global field (#152):
+
+```bash
+python -m healpix_resample.diagnostics.vector_spin1_check --level 8 --n 320 --lmax 255
+```
+
+It reports the error per latitude band and the transfer function per degree,
+for the divergent (E) and rotational (B) parts, of the vector mode, of two
+scalar fits and of the spin-1 route. The default backend needs the spin-1 ring
+transforms of healpix-analyse (healpix-analyse#156); `--backend direct` is an
+exact stand-in for small degrees (`--lmax` up to about 16).
+
 ### `invert(hval)`
 
 Project HEALPix field(s) back to sample locations.
