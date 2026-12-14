@@ -67,9 +67,32 @@ def test_ring_sht_backend_when_available():
         pytest.skip(str(exc))
     op, src, dst, clat = build(level=4, n=24, lmax=LMAX, backend="ring_sht")
     rep = compare(op, src, dst, clat, LMAX, lam=0.03)
-    assert rep["methods"]["spin1"]["rms_error"] < 1e-6
+    # measured with healpix-analyse#160: spin-1 route 7e-15; vector mode
+    # |tE - tB| 4.6e-4, error near the poles 0.008 against 0.05 for two scalars
+    assert rep["methods"]["spin1"]["rms_error"] < 1e-10
     m = rep["methods"]["vector"]
     assert np.abs(np.asarray(m["transfer_E"][1:]) - np.asarray(m["transfer_B"][1:])).max() < 5e-3
+    two = rep["methods"]["two_scalars"]["rms_error_by_band"]
+    for band in ("-90..-60", "60..90"):
+        assert m["rms_error_by_band"][band] < 0.5 * two[band]
+
+
+def test_ring_sht_matches_the_stand_in():
+    """Same field from both backends: RingSHT coefficients are sqrt(l(l+1))
+    times the stand-in's (east/north and sign conventions agree)."""
+    try:
+        require_ring_spin1()
+    except ImportError as exc:
+        pytest.skip(str(exc))
+    from healpix_resample.diagnostics.vector_spin1_check import RingSHTGrid, alm_layout
+    lon, lat = reduced_gaussian_grid(16)
+    E, B = random_alm(LMAX, seed=2)
+    ls, _ = alm_layout(LMAX)
+    f = np.sqrt(ls * (ls + 1.0))
+    ud, vd = DirectSpin1Grid(lon, lat, LMAX).synthesis(E, B)
+    ur, vr = RingSHTGrid(lon, lat, LMAX).synthesis(E * f, B * f)
+    np.testing.assert_allclose(ur, ud, atol=1e-8)
+    np.testing.assert_allclose(vr, vd, atol=1e-8)
 
 
 def test_missing_ring_spin1_is_reported():
