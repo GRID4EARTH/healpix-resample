@@ -20,6 +20,7 @@ import numbers
 import warnings
 from healpix_resample._api import constructor_aliases, damping_alias
 
+import healpix_geo
 import numpy as np
 import torch
 
@@ -28,7 +29,7 @@ from healpix_resample._convergence import (
     PSFConvergenceWarning as PSFConvergenceWarning,
     PSFConvergenceMonitor, cg_convergence, bounded_convergence,
 )
-from healpix_resample.base import ResampleResults, T_Array, estimate_pixel_area
+from healpix_resample.base import ResampleResults, VectorResampleResults, T_Array, estimate_pixel_area
 from healpix_resample.knn import KNeighborsResampler, _safe_normalize, _sigma_level_m, _lonlat_to_xyz
 
 
@@ -603,6 +604,12 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         # exist.
         self.area = area_t
         self.fill_missing_out_cells = bool(fill_missing_out_cells)
+        # sample coordinates (radians, float64), for the local frames of
+        # resample_vector: 16 bytes per sample
+        self._sample_lonlat_rad = tuple(
+            torch.deg2rad(torch.as_tensor(a).detach().reshape(-1).to(dev, dtype=torch.float64))
+            for a in (lon_deg, lat_deg)
+        )
 
         super().__init__(
             lon_deg=lon_deg,
@@ -1643,4 +1650,185 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             valid_weight_fraction=crop(result.valid_weight_fraction, 0.),
             sample_count=crop(result.sample_count, 0),
         )
+
+    # ------------------------------------------------------------------
+    # Tangent vectors
+    # ------------------------------------------------------------------
+
+    def _cell_frames(self, cell_ids: torch.Tensor) -> torch.Tensor:
+        """East, north and outward normal at the centres of ``cell_ids``,
+        ``(3, 3, K)`` float64 (frame vector, Cartesian component, cell)."""
+        ids = cell_ids.detach().cpu().numpy().astype(np.uint64)
+        scheme = healpix_geo.nested if self.nest else healpix_geo.ring
+        lon, lat = scheme.healpix_to_lonlat(ids, self.level, ellipsoid=self.ellipsoid)
+        return _tangent_frames(
+            torch.deg2rad(torch.as_tensor(np.asarray(lon, dtype=np.float64), device=self.device)),
+            torch.deg2rad(torch.as_tensor(np.asarray(lat, dtype=np.float64), device=self.device)),
+        )
+
+    @torch.no_grad()
+    @damping_alias
+    def resample_vector(
+        self,
+        u: T_Array,
+        v: T_Array,
+        *,
+        clip=None,
+        conservative: bool = False,
+        x0: Optional[torch.Tensor] = None,
+        **resample_kwargs,
+    ) -> VectorResampleResults[T_Array]:
+        """Resample a tangent vector field given by its east and north components.
+
+        Two components resampled as two scalars are wrong wherever the local
+        east/north frame turns between a sample and the cell it informs: the
+        error grows as ``sin(lat) * dlon`` and has no limit at the poles. Here
+        the vector is resampled as a vector:
+
+        1. **Embed.** With ``E = [e_east, e_north]`` (3 x 2) at each sample,
+           the samples become the three Cartesian components
+           ``c_i = E_i (u_i, v_i)``. Each component is a true scalar on the
+           sphere, independent of any local frame.
+        2. **Solve** the three components with the scalar fit of
+           ``resample`` (same operator, same ``lam``, same weighted
+           Conjugate Gradient), as ``3 * B`` rows of one call.
+        3. **Project** at each cell centre: ``(u_j, v_j) = E_j^T h_j``. The
+           part of ``h_j`` along the outward normal ``n_j`` is not part of a
+           tangent field; it is returned as ``radial``.
+
+        On WGS84 the frames use the geodetic latitude, at the samples and at
+        the cell centres (the normal of the ellipsoid), with the same
+        Cartesian embedding as the operator's distances. A sample exactly at
+        a pole takes the frame of its own longitude, the convention of
+        lon/lat grids; HEALPix has no cell centre at a pole.
+
+        The fit is equivariant under a rotation of the field, up to the
+        solver tolerance (the three rows share the stopping test of the
+        Conjugate Gradient).
+
+        Args:
+            u, v: eastward and northward components, ``(B, N)`` or ``(N,)``,
+                same shape. A sample where either component is NaN is
+                missing for both: the three Cartesian rows share one mask,
+                and ``resample``'s NaN handling (``min_valid_weight``)
+                then masks the same cells in ``u``, ``v`` and ``radial``.
+            clip: not supported (must be ``None``). Box bounds on components
+                depend on the frame; bound the speed afterwards if needed,
+                ``n_speed_above_input`` counts the cells concerned.
+            conservative: not supported (must be ``False``). A per-component
+                integral is not conserved by the projection on the tangent
+                plane.
+            x0: optional initial guess for the deltas of the three Cartesian
+                components around their reference field, ``(B, 3, K)``.
+            **resample_kwargs: ``lam`` (or ``damping``), ``max_iter``,
+                ``tol``, ``jacobi``, ``min_valid_weight``,
+                ``return_coverage``, ``precision_aware``, ``max_outer``:
+                as in ``resample``.
+
+        Warnings from ``resample`` (``UnderdeterminedPSFWarning``,
+        ``PSFConvergenceWarning``) apply; the batch rows they name are the
+        ``3 * B`` component rows (``3 b`` to ``3 b + 2`` for field ``b``).
+
+        Returns:
+            :class:`~healpix_resample.base.VectorResampleResults`
+        """
+        if clip is not None:
+            raise ValueError(
+                "resample_vector does not support clip: box bounds on vector "
+                "components depend on the local frame. Use "
+                "n_speed_above_input to find cells above the input speed."
+            )
+        if conservative:
+            raise ValueError(
+                "resample_vector does not support conservative=True: the "
+                "projection on the tangent plane does not keep a component integral."
+            )
+        out_cell_ids = resample_kwargs.pop("_out_cell_ids", None)
+        numpy_in = not isinstance(u, torch.Tensor)
+        ut = torch.as_tensor(u).to(self.device, dtype=torch.float64)
+        vt = torch.as_tensor(v).to(self.device, dtype=torch.float64)
+        if ut.shape != vt.shape:
+            raise ValueError(f"u and v must have the same shape, got {tuple(ut.shape)} and {tuple(vt.shape)}")
+        squeeze = ut.ndim == 1
+        if squeeze:
+            ut, vt = ut[None], vt[None]
+        if ut.ndim != 2 or ut.shape[1] != self.N:
+            raise ValueError(f"u and v must have shape (B, {self.N}) or ({self.N},), got {tuple(ut.shape)}")
+        B = ut.shape[0]
+
+        # joined mask: a sample is missing for both components
+        valid = torch.isfinite(ut) & torch.isfinite(vt)
+        frames_s = _tangent_frames(*self._sample_lonlat_rad)                      # (3, 3, N)
+        c = ut[:, None, :] * frames_s[0][None] + vt[:, None, :] * frames_s[1][None]  # (B, 3, N)
+        c = torch.where(valid[:, None, :], c, torch.full_like(c, float("nan")))
+        rows = c.reshape(3 * B, self.N).to(self.dtype)
+
+        if x0 is not None:
+            x0 = torch.as_tensor(x0).to(self.device, dtype=self.dtype).reshape(3 * B, -1)
+        kwargs = dict(resample_kwargs, x0=x0)
+        if out_cell_ids is None:
+            res = self.resample(rows, **kwargs)
+        else:
+            res = self.resample_subset(rows, out_cell_ids, **kwargs)
+        cell_ids = res.cell_ids
+        K = cell_ids.shape[0]
+        h = res.cell_data.reshape(B, 3, K).to(torch.float64)
+
+        frames_c = self._cell_frames(cell_ids)                                     # (3, 3, K)
+        u_out = (h * frames_c[0][None]).sum(dim=1)
+        v_out = (h * frames_c[1][None]).sum(dim=1)
+        radial = (h * frames_c[2][None]).sum(dim=1)
+
+        speed_in = torch.where(valid, torch.hypot(ut, vt), torch.zeros_like(ut)).amax(dim=-1, keepdim=True)
+        speed_out = torch.hypot(u_out, v_out)
+        slack = 100 * torch.finfo(self.dtype).eps * speed_in
+        above = torch.isfinite(speed_out) & (speed_out > speed_in + slack)
+        n_above = above.sum(dim=-1)
+
+        coverage = res.valid_weight_fraction
+        if coverage is not None:
+            coverage = coverage.reshape(B, 3, K)[:, 0]
+
+        out_dtype = self.dtype
+        u_out, v_out, radial = (a.to(out_dtype) for a in (u_out, v_out, radial))
+        if squeeze:
+            u_out, v_out, radial, n_above = u_out[0], v_out[0], radial[0], n_above[0]
+            if coverage is not None:
+                coverage = coverage[0]
+        cg_residual_norms, cg_niters = res.cg_residual_norms, res.cg_niters
+        if numpy_in:
+            u_out, v_out, radial, n_above, cell_ids = (
+                a.cpu().numpy() for a in (u_out, v_out, radial, n_above, cell_ids)
+            )
+            cg_residual_norms = cg_residual_norms.cpu().numpy()
+            cg_niters = cg_niters.cpu().numpy()
+            if coverage is not None:
+                coverage = coverage.cpu().numpy()
+        return VectorResampleResults(
+            u=u_out, v=v_out, cell_ids=cell_ids, radial=radial,
+            n_speed_above_input=n_above,
+            cg_residual_norms=cg_residual_norms, cg_niters=cg_niters,
+            valid_weight_fraction=coverage,
+        )
+
+    @torch.no_grad()
+    def resample_vector_subset(self, u: T_Array, v: T_Array, out_cell_ids, **kwargs) -> VectorResampleResults[T_Array]:
+        """:meth:`resample_vector` on the complete local solve domain, then
+        the requested cells, as :meth:`resample_subset` does for scalars
+        (same requirements on the operator and on ``out_cell_ids``). Cells
+        absent from the solved domain are NaN in ``u``, ``v`` and ``radial``."""
+        return self.resample_vector(u, v, _out_cell_ids=out_cell_ids, **kwargs)
+
+
+def _tangent_frames(lon_rad: torch.Tensor, lat_rad: torch.Tensor) -> torch.Tensor:
+    """East, north and outward normal, ``(3, 3, n)`` (frame vector, Cartesian
+    component, point), for longitudes and latitudes in radians. With the
+    geodetic latitude the normal is the normal of the ellipsoid, and the same
+    as the operator's embedding (``knn._lonlat_to_xyz``)."""
+    sl, cl = torch.sin(lon_rad), torch.cos(lon_rad)
+    sp, cp = torch.sin(lat_rad), torch.cos(lat_rad)
+    east = torch.stack([-sl, cl, torch.zeros_like(sl)])
+    north = torch.stack([-sp * cl, -sp * sl, cp])
+    normal = torch.stack([cp * cl, cp * sl, sp])
+    return torch.stack([east, north, normal])
   
