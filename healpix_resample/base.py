@@ -105,7 +105,14 @@ class ResampleResults(Generic[T_Array]):
         the halo with resample_subset). Clough-Tocher: values strictly
         above the upper bound before output clipping. Per batch row;
         ``None`` when clipping is disabled.
-    
+    quality : numpy.ndarray or torch.Tensor or None
+        Per-cell quality bits (uint8), same shape as cell_data. Currently
+        returned by ScanResampler (see its ``QUALITY_*`` constants).
+    residual : numpy.ndarray or torch.Tensor or None
+        Per-cell fit residual, same shape as cell_data. Currently returned
+        by ScanResampler: rms of map minus samples over the weighted samples
+        located in the cell, NaN when there is none.
+
     """
     cell_data: T_Array
     cell_ids: T_Array
@@ -117,3 +124,7 @@ class ResampleResults(Generic[T_Array]):
     sample_count: T_Array | None = field(default=None, kw_only=True)
 
     valid_weight_fraction: T_Array | None = field(default=None, kw_only=True)
+
+    quality: T_Array | None = field(default=None, kw_only=True)
+
+    residual: T_Array | None = field(default=None, kw_only=True)

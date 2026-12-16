@@ -17,6 +17,14 @@
   path cell takes the class of the nearest valid sample along the track
   (earlier sample on ties), never a mix of classes; also returns the
   along-track distance to that sample (#160).
+- `ResampleResults` gets optional `quality` (uint8 bits) and `residual`
+  fields, filled by `ScanResampler.resample`: 1 no used sample in the
+  cell, 2 a flagged sample left out, 4 map minus a sample beyond 5 noise
+  (noise from along-track first differences unless given), 8 end of a run,
+  16 no value. New `healpix_resample.diagnostics.track`: along-track
+  spectra, log-histogram of `|map - input|`, KS test and a three-panel
+  figure (`python -m healpix_resample.diagnostics.track --synthetic out.png`)
+  (#161).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
