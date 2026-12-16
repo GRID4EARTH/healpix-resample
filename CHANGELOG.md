@@ -39,10 +39,11 @@
   them) runs in the Rust extension on CPU: `backend="auto" | "rust" |
   "torch"` on `KNeighborsResampler` and its subclasses, `"auto"` picking Rust
   when the extension is installed. Same cells, links, distances and maps as
-  the torch code, bit for bit; about 3x faster operator build and 2x faster
-  `PSFResampler` end to end on a 250 000-sample patch, 4 threads
-  (`benchmarks/psf_benchmark.py`). The Conjugate Gradient stays in
-  torch/scipy (#163).
+  the torch code, bit for bit on x86-64 (on arm64 a cell sitting exactly at
+  the selection threshold can flip, by last-bit rounding). On a 250 000-sample
+  patch (`benchmarks/psf_benchmark.py`): operator build 2.6-2.8x faster,
+  `PSFResampler` end to end 1.8-2.0x on 4 threads, 1.5x on 16. The Conjugate
+  Gradient stays in torch/scipy (#163).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
