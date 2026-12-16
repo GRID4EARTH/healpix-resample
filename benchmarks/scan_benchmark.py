@@ -24,12 +24,16 @@ from healpix_resample import ScanResampler
 from healpix_resample.scan import EARTH_RADIUS_M
 
 
-def orbit(n, spacing_m, lat0=-60.0, lon0=10.0, az_deg=80.0):
+def orbit(n, spacing_m, lat0=-60.0, lon0=10.0, az_deg=80.0, ground_speed_m_s=7000.0):
+    """Ground track of a circular orbit: a great circle in the inertial frame,
+    shifted west by the Earth's rotation, so that a track longer than one
+    orbit does not pass over the same cells again."""
     d = np.arange(n) * spacing_m / EARTH_RADIUS_M
     az, la0, lo0 = np.radians(az_deg), np.radians(lat0), np.radians(lon0)
     lat = np.arcsin(np.sin(la0) * np.cos(d) + np.cos(la0) * np.sin(d) * np.cos(az))
     lon = lo0 + np.arctan2(np.sin(az) * np.sin(d) * np.cos(la0), np.cos(d) - np.sin(la0) * np.sin(lat))
     a = np.arange(n) * spacing_m
+    lon = lon - 2 * np.pi * (a / ground_speed_m_s) / 86164.0
     return np.degrees(lon), np.degrees(lat), a
 
 
@@ -47,10 +51,10 @@ def timed(fn, repeat):
     return float(np.median(ts))
 
 
-def run(case, device, dtype, levels, repeat, quality):
+def run(case, device, dtype, levels, repeat, quality, backend="torch"):
     lon, lat, a = case
     t0 = time.perf_counter()
-    op = ScanResampler(lon, lat, level=args.level, device=device, dtype=dtype)
+    op = ScanResampler(lon, lat, level=args.level, device=device, dtype=dtype, backend=backend)
     t_build = time.perf_counter() - t0
     sig = np.sin(2 * np.pi * a / 50e3) + 0.3 * np.sin(2 * np.pi * a / 3e3)
     one = sig.astype(np.float32 if dtype == torch.float32 else np.float64)
@@ -79,7 +83,13 @@ if __name__ == "__main__":
     torch.set_num_threads(args.threads)
     dtype = getattr(torch, args.dtype)
     case = orbit(args.n, args.spacing)
-    devices = ["cpu"] + ([args.device] if args.device != "cpu" else [])
+    from healpix_resample import scan as _scan
+
+    runs = [("torch", "cpu")]
+    if _scan._rust is not None:
+        runs.insert(0, ("rust", "cpu"))
+    if args.device != "cpu":
+        runs.append(("torch", args.device))
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "-"
     print(
         f"{args.n} samples every {args.spacing:g} m, level {args.level}, {args.dtype}, "
@@ -89,13 +99,16 @@ if __name__ == "__main__":
     print(f"| backend | K cells | operator build (s) | solve 1 level (s) | solve {args.levels} levels (s) | per level (ms) |")
     print("|---|---|---|---|---|---|")
     ref = None
-    for dev in devices:
-        op, tb, t1, tL = run(case, dev, dtype, args.levels, args.repeat, not args.no_quality)
-        print(f"| torch {dev} | {op.K} | {tb:.2f} | {t1:.3f} | {tL:.2f} | {1e3 * tL / args.levels:.1f} |")
-        r = op.resample(torch.as_tensor(np.sin(case[2] / 7e3).astype(np.float32 if dtype == torch.float32 else np.float64), device=dev)).cell_data.cpu().numpy()
+    diffs = []
+    for backend, dev in runs:
+        op, tb, t1, tL = run(case, dev, dtype, args.levels, args.repeat, not args.no_quality, backend)
+        print(f"| {backend} {dev} | {op.K} | {tb:.2f} | {t1:.3f} | {tL:.2f} | {1e3 * tL / args.levels:.1f} |")
+        x = np.sin(case[2] / 7e3).astype(np.float32 if dtype == torch.float32 else np.float64)
+        r = op.resample(torch.as_tensor(x, device=dev)).cell_data.cpu().numpy()
         if ref is None:
-            ref = r
+            ref, ref_name = r, f"{backend} {dev}"
         else:
             ok = np.isfinite(ref)
             rel = np.max(np.abs(r[ok] - ref[ok])) / np.max(np.abs(ref[ok]))
-            print(f"\nmax |{dev} - cpu| / max |cpu| = {rel:.2e}")
+            diffs.append(f"max |{backend} {dev} - {ref_name}| / max |{ref_name}| = {rel:.2e}")
+    print("\n" + "\n".join(diffs))

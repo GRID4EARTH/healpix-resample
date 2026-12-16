@@ -25,6 +25,16 @@
   spectra, log-histogram of `|map - input|`, KS test and a three-panel
   figure (`python -m healpix_resample.diagnostics.track --synthetic out.png`)
   (#161).
+- `ScanResampler(..., device="cuda")` runs the fit on the GPU, corner fill
+  included; `resample(..., quality=False)` skips the quality layer. The fill
+  operator is cached between calls. `benchmarks/scan_benchmark.py` times a
+  synthetic orbit (#164).
+- First compiled code: a Rust extension `healpix_resample._rust` (PyO3,
+  rayon, built with setuptools-rust, optional). `ScanResampler(...,
+  backend="auto" | "rust" | "torch")`: on CPU, `"auto"` uses Rust when the
+  extension is installed, a conjugate gradient preconditioned with the
+  tridiagonal part of the system in path order, levels in parallel. Wheels
+  for Linux, macOS and Windows are built in CI (#162).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and

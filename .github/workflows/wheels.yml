@@ -1,0 +1,56 @@
+name: Wheels
+
+# Build binary wheels with the Rust extension (healpix_resample._rust) on
+# Linux, macOS and Windows, and run the ScanResampler tests on each one.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  release:
+    types: [published]
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheels:
+    name: wheels (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # version from git tags (setuptools-scm)
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build and test wheels
+        uses: pypa/cibuildwheel@v3.3.0
+        env:
+          CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-*"
+          CIBW_SKIP: "*-musllinux_* *-win32 *-manylinux_i686"
+          CIBW_ARCHS_LINUX: x86_64
+          CIBW_ARCHS_MACOS: arm64
+          # Rust inside the manylinux containers; the other runners have it
+          CIBW_BEFORE_ALL_LINUX: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          CIBW_ENVIRONMENT_LINUX: PATH="$HOME/.cargo/bin:$PATH" HEALPIX_RESAMPLE_REQUIRE_RUST=1
+          CIBW_ENVIRONMENT_MACOS: HEALPIX_RESAMPLE_REQUIRE_RUST=1
+          CIBW_ENVIRONMENT_WINDOWS: HEALPIX_RESAMPLE_REQUIRE_RUST=1
+          CIBW_TEST_REQUIRES: pytest
+          CIBW_TEST_COMMAND: >
+            python -c "import healpix_resample._rust as r; print('rust extension', r.__version__)" &&
+            pytest {project}/tests/test_scan.py {project}/tests/test_scan_rust.py -q -p no:cacheprovider
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
