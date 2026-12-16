@@ -1,5 +1,7 @@
 """Tests of ScanResampler (issue #158)."""
 
+import os
+
 import healpix_geo
 import numpy as np
 import pytest
@@ -224,6 +226,10 @@ def test_profile_level_without_data_is_nan_there_only():
     )
 
 
+@pytest.mark.skipif(
+    os.environ.get("CI") == "true",
+    reason="wall-clock ratio: too noisy on shared CI runners (failed 1 run in 4 on macOS)",
+)
 def test_profile_batch_is_faster_than_level_by_level():
     import time
 
