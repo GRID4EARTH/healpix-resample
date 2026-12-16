@@ -30,6 +30,7 @@ track*, of the two path cells around it:
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Optional
 
 import healpix_geo
@@ -40,7 +41,22 @@ import torch
 from healpix_resample.base import ResampleResults, T_Array
 from healpix_resample.psf_geometry import cell_size_m
 
-__all__ = ["ScanResampler", "level_for_spacing"]
+__all__ = ["ScanResampler", "ScanCategoricalResults", "level_for_spacing"]
+
+
+@dataclass(frozen=True)
+class ScanCategoricalResults(ResampleResults):
+    """``ResampleResults`` of :meth:`ScanResampler.resample_categorical`.
+
+    Attributes
+    ----------
+    distance_m : numpy.ndarray
+        Along-track distance (metres) from each path cell to the sample whose
+        class it took; NaN where the cell got ``fill_value``. Same shape as
+        ``cell_data``.
+    """
+
+    distance_m: Optional[np.ndarray] = None
 
 #: Mean Earth radius (metres) used for along-track distances.
 EARTH_RADIUS_M = 6371008.8
@@ -302,6 +318,7 @@ class ScanResampler:
         self.run_id[vidx] = vrun
         self.abscissa_m = np.full(self.N, np.nan)
         self.abscissa_m[vidx] = a
+        self._vidx, self._g, self._vrun = vidx, g, vrun
         # longest along-track gap the corner fill bridges (and the distance
         # it extends the map past the last constrained cell of a run)
         spacing = self.spacing_m if np.isfinite(self.spacing_m) else cell_size_m(self.level)
@@ -569,3 +586,94 @@ class ScanResampler:
         return ResampleResults(
             cell_data=cell_data, cell_ids=cell_ids, cg_residual_norms=norms, cg_niters=niters
         )
+
+    # ------------------------------------------------------------------
+    def resample_categorical(
+        self,
+        values,
+        weights=None,
+        fill_value=None,
+        max_distance_m: Optional[float] = None,
+    ) -> ScanCategoricalResults:
+        """Class fields along the track: nearest sample along the path.
+
+        Each path cell takes the class of the nearest valid sample of its run,
+        measured along the track from the cell's node (the mean abscissa of
+        the stretch of path inside it). Classes are never mixed. A cell
+        crossed several times keeps its nearest node's choice. When a node is
+        exactly between two samples, the earlier sample wins.
+
+        Parameters
+        ----------
+        values : array-like, shape (N,) or (N, L)
+            Class labels (integers, or any NumPy dtype). With a float dtype,
+            NaN samples are invalid.
+        weights : array-like, shape (N,) or like ``values``, optional
+            A sample with weight 0 (flagged) is never chosen.
+        fill_value : optional
+            Value of the cells with no valid sample within
+            ``max_distance_m``: -1 for integer labels, NaN for floats, by
+            default.
+        max_distance_m : float, optional
+            Farthest sample a cell may take; default half of
+            ``max_fill_gap_m`` (the corner-fill rule of :meth:`resample`).
+
+        Returns
+        -------
+        ScanCategoricalResults
+            ``cell_data`` (K,) or (L, K) with the dtype of ``values``,
+            ``cell_ids``, and ``distance_m`` of the same shape.
+        """
+        v = _as_numpy(values)
+        if v.ndim not in (1, 2) or v.shape[0] != self.N:
+            raise ValueError(f"values must be (N,) or (N, L) with N={self.N}, got {v.shape}")
+        one = v.ndim == 1
+        v2 = v.reshape(self.N, -1)
+        L = v2.shape[1]
+        if weights is None:
+            ok = np.ones(v2.shape, dtype=bool)
+        else:
+            w = _as_numpy(weights)
+            w = w.reshape(self.N, -1)
+            if w.shape[1] not in (1, L):
+                raise ValueError("weights must be (N,) or have the shape of values")
+            ok = np.broadcast_to(w > 0, v2.shape).copy()
+        if np.issubdtype(v2.dtype, np.floating):
+            ok &= np.isfinite(v2)
+        if fill_value is None:
+            fill_value = np.nan if np.issubdtype(v2.dtype, np.inexact) else -1
+        if max_distance_m is None:
+            max_distance_m = self.max_fill_gap_m / 2.0
+
+        nu, ng, nrun = self._node_unknown, self._node_g, self._node_run
+        vidx, g, vrun = self._vidx, self._g, self._vrun
+        Nn = nu.size
+        out = np.full((L, self.K), fill_value, dtype=v2.dtype)
+        dist = np.full((L, self.K), np.nan)
+        for lev in range(L):
+            sel = ok[vidx, lev]
+            gs, rs = g[sel], vrun[sel]
+            labels = v2[vidx[sel], lev]
+            if gs.size == 0:
+                continue
+            i = np.searchsorted(gs, ng, side="right")
+            ip = np.clip(i - 1, 0, gs.size - 1)
+            inx = np.clip(i, 0, gs.size - 1)
+            has_p = (i - 1 >= 0) & (rs[ip] == nrun)
+            has_n = (i < gs.size) & (rs[inx] == nrun)
+            dp = np.where(has_p, ng - gs[ip], np.inf)
+            dn = np.where(has_n, gs[inx] - ng, np.inf)
+            take_p = dp <= dn
+            d = np.where(take_p, dp, dn)
+            src = np.where(take_p, ip, inx)
+            # per unknown, the node with the smallest distance
+            order = np.lexsort((d, nu))
+            firsts = order[np.concatenate([[True], nu[order][1:] != nu[order][:-1]])]
+            k = nu[firsts]
+            dk = d[firsts]
+            good = dk <= max_distance_m
+            out[lev, k[good]] = labels[src[firsts][good]]
+            dist[lev, k[good]] = dk[good]
+        if one:
+            out, dist = out[0], dist[0]
+        return ScanCategoricalResults(cell_data=out, cell_ids=self.cell_ids.copy(), distance_m=dist)
