@@ -223,10 +223,11 @@ class ScanResampler:
 
     Attributes
     ----------
-    cell_ids : numpy.ndarray, shape (K,)
-        The cells crossed by the path.
-    matrix : scipy.sparse.csr_matrix, shape (N, K)
-        The forward operator: at most two non-zero weights per row.
+    cell_ids : numpy.ndarray
+        The cells crossed by the path, shape (K,).
+    matrix : scipy sparse CSR matrix
+        The forward operator, shape (N, K): at most two non-zero weights per
+        row.
     run_id : numpy.ndarray, shape (N,)
         Run of each sample (-1 for samples with no valid position).
     abscissa_m : numpy.ndarray, shape (N,)

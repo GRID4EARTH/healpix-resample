@@ -40,6 +40,7 @@
   (histograms, KS test, along-track spectra), Zarr stores read back with
   `xdggs`, Gridlook link. `notebooks/scan_earthcare_dryrun.py` runs it on
   synthetic files (#165).
+- User guide page `Along-track data (ScanResampler)` and API entries (#166).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
