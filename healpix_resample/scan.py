@@ -35,14 +35,11 @@ from typing import Optional
 
 import healpix_geo
 
-try:  # compiled kernels (Rust), optional
-    from healpix_resample import _rust
-except ImportError:  # pragma: no cover - depends on the build
-    _rust = None
 import numpy as np
 import scipy.sparse as sp
 import torch
 
+from healpix_resample._backend import _rust, resolve_backend
 from healpix_resample.base import ResampleResults, T_Array
 from healpix_resample.psf_geometry import cell_size_m
 
@@ -157,33 +154,8 @@ def _as_numpy(x) -> np.ndarray:
     return np.asarray(x)
 
 
-_WARNED_NO_RUST = False
-
-
 def _resolve_backend(backend: str, device: torch.device) -> str:
-    global _WARNED_NO_RUST
-    if backend not in ("auto", "rust", "torch"):
-        raise ValueError("backend must be 'auto', 'rust' or 'torch'")
-    if backend == "rust":
-        if _rust is None:
-            raise ImportError("backend='rust' needs the compiled extension healpix_resample._rust")
-        if device.type != "cpu":
-            raise ValueError("backend='rust' runs on CPU; use backend='torch' with a GPU device")
-        return "rust"
-    if backend == "auto" and device.type == "cpu":
-        if _rust is not None:
-            return "rust"
-        if not _WARNED_NO_RUST:
-            import warnings
-
-            warnings.warn(
-                "healpix_resample._rust is not installed: ScanResampler uses the slower torch "
-                "solver on CPU (install a wheel, or build from source with a Rust toolchain)",
-                RuntimeWarning,
-                stacklevel=3,
-            )
-            _WARNED_NO_RUST = True
-    return "torch"
+    return resolve_backend(backend, device, "ScanResampler")
 
 
 class ScanResampler:

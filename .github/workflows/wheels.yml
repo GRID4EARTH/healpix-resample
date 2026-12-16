@@ -48,7 +48,7 @@ jobs:
           CIBW_TEST_REQUIRES: pytest
           CIBW_TEST_COMMAND: >
             python -c "import healpix_resample._rust as r; print('rust extension', r.__version__)" &&
-            pytest {project}/tests/test_scan.py {project}/tests/test_scan_rust.py -q -p no:cacheprovider
+            pytest {project}/tests/test_scan.py {project}/tests/test_scan_rust.py {project}/tests/test_knn_rust.py -q -p no:cacheprovider
 
       - uses: actions/upload-artifact@v7.0.2
         with:

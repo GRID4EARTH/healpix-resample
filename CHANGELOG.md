@@ -35,6 +35,14 @@
   extension is installed, a conjugate gradient preconditioned with the
   tridiagonal part of the system in path order, levels in parallel. Wheels
   for Linux, macOS and Windows are built in CI (#162).
+- The neighbour search of the KNN-based resamplers (`PSFResampler` among
+  them) runs in the Rust extension on CPU: `backend="auto" | "rust" |
+  "torch"` on `KNeighborsResampler` and its subclasses, `"auto"` picking Rust
+  when the extension is installed. Same cells, links, distances and maps as
+  the torch code, bit for bit; about 3x faster operator build and 2x faster
+  `PSFResampler` end to end on a 250 000-sample patch, 4 threads
+  (`benchmarks/psf_benchmark.py`). The Conjugate Gradient stays in
+  torch/scipy (#163).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and

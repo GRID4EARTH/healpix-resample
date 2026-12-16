@@ -22,6 +22,7 @@ from healpix_resample._api import constructor_aliases
 import numpy as np
 import torch
 
+from healpix_resample._backend import _rust, resolve_backend
 from healpix_resample.base import ResampleResults, T_Array
 
 
@@ -84,6 +85,12 @@ def _nearest_with_ties(dist: torch.Tensor, cand: torch.Tensor, k: int):
     kk = min(k + MAX_TIED_EXTRA, dist.shape[1])
     d_s, p_s = torch.topk(dist, k=kk, dim=1, largest=False, sorted=True)
     i_s = torch.gather(cand, 1, p_s)
+    return _split_ties(d_s, i_s, k)
+
+
+def _split_ties(d_s: torch.Tensor, i_s: torch.Tensor, k: int):
+    """The ``k`` nearest and the tied extra ones (see `_nearest_with_ties`)
+    from the ``k + MAX_TIED_EXTRA`` nearest sorted by distance."""
     d_k, i_k = d_s[:, :k], i_s[:, :k]
     d_x, i_x = d_s[:, k:], i_s[:, k:]
     tied = torch.isfinite(d_x) & (d_x <= d_k[:, -1:] + TIE_TOLERANCE_M)
@@ -284,6 +291,9 @@ def _healpix_weighted_nearest(
     # candidate cells from the cells this many levels coarser (None: the
     # fine-level neighbourhoods); see `_coarse_weighted_nearest`
     coarse_level_delta: Optional[int] = None,
+    # "rust": the compiled kernels for the sorts, the weight sums and the
+    # per-sample search (CPU, the search over all samples at once only)
+    backend: str = "torch",
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """See :func:`healpix_weighted_nearest`. Returns ``(cell_ids, idx_k,
     dist_k, ties)`` with ``(N, Npt)`` arrays and the tied links from
@@ -361,16 +371,26 @@ def _healpix_weighted_nearest(
     # --- CPU numpy for healpix_geo
     lon_np = longitude1.detach().cpu().numpy().astype(np.float64)
     lat_np = latitude1.detach().cpu().numpy().astype(np.float64)
+    use_rust = backend == "rust" and _rust is not None and torch.device(dev).type == "cpu"
+    if use_rust and not num_threads:
+        # healpix_geo runs on one thread with num_threads=0
+        num_threads = _rust_threads()
+
+    def unique_inverse(v):
+        v = np.ascontiguousarray(v, dtype=np.uint64)
+        if use_rust:
+            return _rust.unique_inverse(v, threads=_rust_threads())
+        return np.unique(v, return_inverse=True)
 
     if nest:
         ipix1 = healpix_geo.nested.lonlat_to_healpix(lon_np, lat_np, level, num_threads=num_threads,ellipsoid=ellipsoid)
-        ipix_u, inv = np.unique(ipix1.astype(np.uint64), return_inverse=True)
+        ipix_u, inv = unique_inverse(ipix1)
         if Npt==1:
             return torch.from_numpy(ipix_u.astype(np.int64)).to(dev), torch.from_numpy(inv.astype(np.int64)).to(dev), 0, None
         neigh_u_w = healpix_geo.nested.kth_neighbourhood(ipix_u, level, ring_weight, num_threads=num_threads)
     else:
         ipix1 = healpix_geo.ring.lonlat_to_healpix(lon_np, lat_np, level, num_threads=num_threads,ellipsoid=ellipsoid)
-        ipix_u, inv = np.unique(ipix1.astype(np.uint64), return_inverse=True)
+        ipix_u, inv = unique_inverse(ipix1)
         if Npt==1:
             return torch.from_numpy(ipix_u.astype(np.int64)).to(dev), torch.from_numpy(inv.astype(np.int64)).to(dev), 0, None
         neigh_u_w = healpix_geo.ring.kth_neighbourhood(ipix_u, level, ring_weight, num_threads=num_threads)
@@ -398,6 +418,69 @@ def _healpix_weighted_nearest(
     neigh_u_w[mask] = np.broadcast_to(last_valid[:, None], neigh_u_w.shape)[mask]
     del valid, mask, last_valid, last_valid_pos, all_invalid
 
+    if sigma is None:
+        sigma = _sigma_level_m(level, radius=radius)
+
+    if use_rust:
+        # The same sums without the (N, Kw) temporaries: the distinct cells of
+        # the neighbourhoods of the distinct sample cells (the same set as
+        # over the samples), then the weights sample by sample.
+        Kw = neigh_u_w.shape[1]
+        neigh_w_uniq, back_u = unique_inverse(neigh_u_w.reshape(-1))
+        back_u = back_u.reshape(-1, Kw)
+        del neigh_u_w
+        hp = healpix_geo.nested if nest else healpix_geo.ring
+        lon_c_deg, lat_c_deg = hp.healpix_to_lonlat(neigh_w_uniq, level, ellipsoid=ellipsoid)
+        lon1 = torch.deg2rad(longitude1.to(dev))
+        lat1 = torch.deg2rad(latitude1.to(dev))
+        xyz1 = _lonlat_to_xyz(lon1, lat1).contiguous()  # (N,3)
+        xyz_c = _lonlat_to_xyz(
+            torch.deg2rad(torch.from_numpy(np.asarray(lon_c_deg)).to(dev)),
+            torch.deg2rad(torch.from_numpy(np.asarray(lat_c_deg)).to(dev)),
+        ).contiguous()  # (Kuniq,3)
+        sums = torch.from_numpy(
+            _rust.knn_weight_sums(
+                back_u, np.ascontiguousarray(inv, dtype=np.int64), xyz_c.numpy(), xyz1.numpy(),
+                float(radius), float(sigma), threads=_rust_threads(),
+            )
+        )
+        del back_u
+    else:
+        neigh_w_uniq, xyz_c, xyz1, lon1, sums = _threshold_sums_torch(
+            neigh_u_w, inv, longitude1, latitude1, level, nest, ellipsoid, radius, sigma, dev
+        )
+        del neigh_u_w
+
+    keep = sums >= threshold
+    if not torch.any(keep):
+        # no pixel passes the threshold -> return empty + -1/inf
+        cell_ids = torch.empty((0,), device=dev, dtype=torch.long)
+        idx_k = torch.full((N, Npt), -1, device=dev, dtype=torch.long)
+        dist_k = torch.full((N, Npt), float("inf"), device=dev, dtype=lon1.dtype)
+        return cell_ids, idx_k, dist_k, None
+
+    # kept cell_ids (HEALPix ids)
+    cell_ids_np = neigh_w_uniq  # np.uint64, size Kuniq
+    keep_idx = torch.nonzero(keep, as_tuple=False).squeeze(1)         # indices in [0..Kuniq-1]
+    cell_ids_keep = torch.from_numpy(cell_ids_np.astype(np.int64)).to(dev)[keep_idx]  # (K,)
+
+    # xyz of the kept pixels (K,3)
+    xyz_keep = xyz_c[keep_idx]
+    return _search_kept(
+        N, Npt, level, nest, radius, num_threads, dev, out_cell_ids, ring_search_init, ring_search_max,
+        ipix1, ipix_u, inv, xyz1, xyz_c, lon1, keep_idx, cell_ids_keep, xyz_keep, use_rust, unique_inverse,
+    )
+
+
+def _rust_threads() -> int:
+    return torch.get_num_threads()
+
+
+def _threshold_sums_torch(neigh_u_w, inv, longitude1, latitude1, level, nest, ellipsoid, radius, sigma, dev):
+    """Threshold stage of `_healpix_weighted_nearest` in torch: the distinct
+    neighbourhood cells, their centres, the sample unit vectors, and the
+    per-cell weight sums."""
+    N = int(longitude1.numel())
     # neigh_w : (N, Kw)
     # Every (N, Kw) temporary of this stage (~100 B per sample and per
     # neighbourhood pixel each) is dropped as soon as the next one is built:
@@ -441,11 +524,7 @@ def _healpix_weighted_nearest(
     del ang
 
     # --- weights and per-pixel sum
-    # Same default as KNeighborsResampler.__init__: when sigma is not supplied,
-    # fall back to the HEALPix pixel scale sqrt(4*pi/(12*4**level))*R.
-    if sigma is None:
-        sigma = _sigma_level_m(level, radius=radius)
-    # w = exp(-2*d^2/sigma^2)
+    # w = exp(-2*d^2/sigma^2) (sigma: the caller's, or the HEALPix pixel scale)
     w = torch.exp((-2.0) * (dist * dist) / (sigma * sigma))          # (N,Kw)
     del dist
 
@@ -459,24 +538,16 @@ def _healpix_weighted_nearest(
 
     sums.scatter_add_(0, back_t.reshape(-1), w.reshape(-1))
     del w, back_t
-
-    keep = sums >= threshold
-    if not torch.any(keep):
-        # no pixel passes the threshold -> return empty + -1/inf
-        cell_ids = torch.empty((0,), device=dev, dtype=torch.long)
-        idx_k = torch.full((N, Npt), -1, device=dev, dtype=torch.long)
-        dist_k = torch.full((N, Npt), float("inf"), device=dev, dtype=lon1.dtype)
-        return cell_ids, idx_k, dist_k, None
-
-    # kept cell_ids (HEALPix ids)
-    cell_ids_np = neigh_w_uniq  # np.uint64, size Kuniq
-    keep_idx = torch.nonzero(keep, as_tuple=False).squeeze(1)         # indices in [0..Kuniq-1]
-    cell_ids_keep = torch.from_numpy(cell_ids_np.astype(np.int64)).to(dev)[keep_idx]  # (K,)
-
-    # xyz of the kept pixels (K,3)
-    xyz_keep = xyz_c[keep_idx]
+    return neigh_w_uniq, xyz_c, xyz1, lon1, sums
 
 
+def _search_kept(
+    N, Npt, level, nest, radius, num_threads, dev, out_cell_ids, ring_search_init, ring_search_max,
+    ipix1, ipix_u, inv, xyz1, xyz_c, lon1, keep_idx, cell_ids_keep, xyz_keep, use_rust, unique_inverse,
+):
+    """Search stage of `_healpix_weighted_nearest`: the ``Npt`` nearest kept
+    cells of each sample (with growing rings), after the optional restriction
+    to ``out_cell_ids``."""
     # --- optional: explicitly restrict the output pixels
     # out_cell_ids can be a list/array/torch tensor of HEALPix ids (at the same level).
     if out_cell_ids is not None:
@@ -537,38 +608,55 @@ def _healpix_weighted_nearest(
             ipu, inv_r, xyz1_r = ipix_u, inv, xyz1
         else:
             todo = torch.nonzero(~done, as_tuple=False).squeeze(1)       # (T,)
-            ipu, inv_r = np.unique(ipix_u64[todo.cpu().numpy()], return_inverse=True)
+            ipu, inv_r = unique_inverse(ipix_u64[todo.cpu().numpy()])
             xyz1_r = xyz1[todo]                                          # (T,3)
         if nest:
             neigh_u = healpix_geo.nested.kth_neighbourhood(ipu, level, r, num_threads=num_threads)
         else:
             neigh_u = healpix_geo.ring.kth_neighbourhood(ipu, level, r, num_threads=num_threads)
 
-        neigh = neigh_u[inv_r]  # (T, Ks)
-        Ks = neigh.shape[1]
-        neigh_t = torch.from_numpy(neigh.astype(np.int64)).to(dev)
-        del neigh_u, neigh
-
-        # map neigh_t -> index in cell_ids_keep
-        pos = torch.searchsorted(cell_sorted, neigh_t)
-        pos = torch.clamp(pos, 0, K - 1)
-        hit = (cell_sorted[pos] == neigh_t)
-        cand_idx_keep = torch.where(hit, order[pos], torch.full_like(pos, -1))  # indices in cell_ids_keep
-        del neigh_t, pos, hit
-
-        # distances for the valid candidates
-        safe = torch.clamp(cand_idx_keep, 0, K - 1)
-        xyz2 = xyz_keep[safe]                                  # (T,Ks,3)
-        del safe
-
-        dist2 = _arc_distance(xyz2, xyz1_r[:, None, :], radius)
-        del xyz2
-        dist2 = torch.where(cand_idx_keep >= 0, dist2, torch.full_like(dist2, float("inf")))
-
-        # the k nearest among these candidates, plus the cells tied with the k-th
+        Ks = neigh_u.shape[1]
         k = min(Npt, Ks)
-        d_k, i_k, d_x, i_x = _nearest_with_ties(dist2, cand_idx_keep, k)
-        del dist2, cand_idx_keep
+        if use_rust:
+            # the same candidates, distances and order, sample by sample
+            d_s, i_s = _rust.knn_nearest(
+                np.ascontiguousarray(neigh_u, dtype=np.int64),
+                np.ascontiguousarray(inv_r, dtype=np.int64),
+                cell_sorted.numpy(), order.numpy(), xyz_keep.contiguous().numpy(), xyz1_r.contiguous().numpy(),
+                float(radius), min(k + MAX_TIED_EXTRA, Ks), threads=_rust_threads(),
+            )
+            del neigh_u, d_s
+            # the distances of the chosen links again, with the torch
+            # operations (`_arc_distance`): the same bits as the torch search
+            # and as `link_distances`
+            i_s = torch.from_numpy(i_s)
+            d_s = _arc_distance(xyz_keep[i_s.clamp(min=0)], xyz1_r[:, None, :], radius)
+            d_s = torch.where(i_s >= 0, d_s, torch.full_like(d_s, float("inf")))
+            d_k, i_k, d_x, i_x = _split_ties(d_s, i_s, k)
+        else:
+            neigh = neigh_u[inv_r]  # (T, Ks)
+            neigh_t = torch.from_numpy(neigh.astype(np.int64)).to(dev)
+            del neigh_u, neigh
+
+            # map neigh_t -> index in cell_ids_keep
+            pos = torch.searchsorted(cell_sorted, neigh_t)
+            pos = torch.clamp(pos, 0, K - 1)
+            hit = (cell_sorted[pos] == neigh_t)
+            cand_idx_keep = torch.where(hit, order[pos], torch.full_like(pos, -1))  # indices in cell_ids_keep
+            del neigh_t, pos, hit
+
+            # distances for the valid candidates
+            safe = torch.clamp(cand_idx_keep, 0, K - 1)
+            xyz2 = xyz_keep[safe]                                  # (T,Ks,3)
+            del safe
+
+            dist2 = _arc_distance(xyz2, xyz1_r[:, None, :], radius)
+            del xyz2
+            dist2 = torch.where(cand_idx_keep >= 0, dist2, torch.full_like(dist2, float("inf")))
+
+            # the k nearest among these candidates, plus the cells tied with the k-th
+            d_k, i_k, d_x, i_x = _nearest_with_ties(dist2, cand_idx_keep, k)
+            del dist2, cand_idx_keep
 
         # points are accepted once they have at least Npt valid neighbours (i.e. d_k[:, Npt-1] < inf)
         valid_enough = (d_k[:, -1] < float("inf"))
@@ -1116,6 +1204,7 @@ class KNeighborsResampler(Generic[T_Array]):
         batch_size: int | None = None,
         coarse_level_delta: int | None = None,
         neighbours: Optional["NeighbourLinks"] = None,
+        backend: str = "auto",
     ) -> None:
         """Pre-compute sparse operators.
 
@@ -1158,6 +1247,16 @@ class KNeighborsResampler(Generic[T_Array]):
                 ``neighbours`` attribute): the neighbour search is skipped
                 and the distances computed again, so the resampler is the
                 same, bit for bit. With ``Npt=1`` it is ignored.
+            backend: ``"auto"`` (default), ``"rust"`` or ``"torch"``. With
+                ``"rust"`` (what ``"auto"`` picks on CPU when the compiled
+                extension ``healpix_resample._rust`` is installed) the sorts,
+                the weight sums and the per-sample search of the neighbour
+                search run in the compiled kernels, in parallel
+                (``torch.get_num_threads()`` threads), and
+                ``PSFResampler`` also runs its sparse products there. Same
+                cells and links as ``"torch"``; on a GPU, always torch.
+                The batched and coarse searches (``batch_size``,
+                ``coarse_level_delta``) stay in torch.
 
         Raises:
             RuntimeError: without ``out_cell_ids``, when no cell passes
@@ -1187,6 +1286,7 @@ class KNeighborsResampler(Generic[T_Array]):
                 raise RuntimeError("CUDA requested but not available.")
 
         self.device = torch.device(device)
+        self.backend = resolve_backend(backend, self.device, type(self).__name__, warn=False)
         self.threshold = float(threshold)
         self.out_cell_ids = out_cell_ids
         self.batch_size = None if batch_size is None else int(batch_size)
@@ -1267,6 +1367,7 @@ class KNeighborsResampler(Generic[T_Array]):
                     batch_size=self.batch_size,
                     coarse_level_delta=coarse_level_delta,
                     return_ties=True,
+                    backend=self.backend,
                 )
             if Npt > 1:
                 self.neighbours = NeighbourLinks(cell_ids, hi, ties[0], ties[1])
