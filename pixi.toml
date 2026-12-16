@@ -14,8 +14,14 @@ version = "9999.0.0"
 backend = { name = "pixi-build-python", version = "*" }
 
 [package.host-dependencies]
+# Same Python cap as the workspace: otherwise the package's metadata is built
+# against the newest Python and its python_abi no longer matches the envs.
+python = ">=3.10,<3.14"
 setuptools = ">=82.0.0"
 setuptools-scm = ">=8.0"
+# pyproject.toml's build requirement. Without a Rust toolchain the optional
+# extension is skipped and the torch code is used.
+setuptools-rust = ">=1.10"
 
 [package.run-dependencies]
 python = ">=3.10"
