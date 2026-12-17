@@ -268,6 +268,65 @@ def test_profile_batch_is_faster_than_level_by_level():
     assert per_batch < 0.5 * per_single
 
 
+# --- categorical fields (#160)
+def brute_force_nearest(op, labels, ok):
+    """Class of each path cell by an explicit loop over nodes and samples."""
+    vidx, g, vrun = op._vidx, op._g, op._vrun
+    out = np.full(op.K, -1)
+    best = np.full(op.K, np.inf)
+    for node in range(op._node_unknown.size):
+        k, gn, run = op._node_unknown[node], op._node_g[node], op._node_run[node]
+        for j in range(vidx.size):  # in order: the earlier sample wins ties
+            if vrun[j] != run or not ok[vidx[j]]:
+                continue
+            d = abs(g[j] - gn)
+            if d < best[k]:
+                best[k], out[k] = d, labels[vidx[j]]
+    out[best > op.max_fill_gap_m / 2] = -1
+    return out
+
+
+def test_categorical_nearest_sample_along_the_track():
+    lon, lat, _ = great_circle(300, 300.0)
+    labels = (np.arange(300) // 7) % 4  # classes change every 7 samples
+    op = ScanResampler(lon, lat, level=16)
+    res = op.resample_categorical(labels)
+    assert res.cell_data.dtype == labels.dtype
+    assert set(np.unique(res.cell_data)) <= set(np.unique(labels))
+    np.testing.assert_array_equal(res.cell_data, brute_force_nearest(op, labels, np.ones(300, bool)))
+    assert np.nanmax(res.distance_m) <= 300.0
+
+
+def test_categorical_flagged_samples_are_never_chosen():
+    lon, lat, _ = great_circle(300, 300.0)
+    labels = np.zeros(300, dtype=np.int16)
+    labels[100:110] = 9  # flagged class
+    w = np.ones(300)
+    w[100:110] = 0.0
+    op = ScanResampler(lon, lat, level=16)
+    res = op.resample_categorical(labels, weights=w)
+    assert not (res.cell_data == 9).any()
+    np.testing.assert_array_equal(res.cell_data, brute_force_nearest(op, labels, w > 0))
+
+
+def test_categorical_profiles():
+    lon, lat, _ = great_circle(200, 300.0)
+    rng = np.random.default_rng(160)
+    labels = rng.integers(0, 5, size=(200, 3))
+    w = np.ones((200, 3))
+    w[50:120, 1] = 0.0  # 21 km without data on level 1
+    op = ScanResampler(lon, lat, level=16)
+    res = op.resample_categorical(labels, weights=w)
+    assert res.cell_data.shape == (3, op.K)
+    for lev in range(3):
+        np.testing.assert_array_equal(
+            res.cell_data[lev], op.resample_categorical(labels[:, lev], weights=w[:, lev]).cell_data
+        )
+    gap_cells = np.unique(op.matrix[70:100].nonzero()[1])
+    assert (res.cell_data[1, gap_cells] == -1).all()
+    assert np.isnan(res.distance_m[1, gap_cells]).all()
+
+
 def test_cell_order():
     lon, lat, _ = great_circle(300, 300.0)
     by_cell = ScanResampler(lon, lat, level=16, order="cell")

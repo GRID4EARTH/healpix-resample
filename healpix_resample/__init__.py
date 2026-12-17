@@ -13,7 +13,7 @@ from healpix_resample.subsetting import subset_for_parent_cell
 from healpix_resample.mask import BitmaskResampler, CategoricalResampler, CategoricalResampleResults
 from healpix_resample.utm import HealpixToUTM, UTMGrid, healpix_to_utm, utm_crs_from_lonlat
 from healpix_resample.psf_geometry import fwhm_to_scale, scale_to_fwhm, cell_size_m, recommend_npt
-from healpix_resample.scan import ScanResampler, level_for_spacing
+from healpix_resample.scan import ScanResampler, ScanCategoricalResults, level_for_spacing
 
 
-__all__ = ["BicubicResampler", "BilinearResampler", "GridBilinearResampler", "CloughTocherResampler", "KNeighborsResampler", "NeighbourLinks", "NearestResampler", "PSFResampler", "CellPointResampler", "GroupByResampler", "ConservativeResampler", "OverlapConservativeResampler", "subset_for_parent_cell", "BitmaskResampler", "CategoricalResampler", "CategoricalResampleResults", "fwhm_to_scale", "scale_to_fwhm", "cell_size_m", "recommend_npt", "ScanResampler", "level_for_spacing", "HealpixToUTM", "UTMGrid", "healpix_to_utm", "utm_crs_from_lonlat"]
+__all__ = ["BicubicResampler", "BilinearResampler", "GridBilinearResampler", "CloughTocherResampler", "KNeighborsResampler", "NeighbourLinks", "NearestResampler", "PSFResampler", "CellPointResampler", "GroupByResampler", "ConservativeResampler", "OverlapConservativeResampler", "subset_for_parent_cell", "BitmaskResampler", "CategoricalResampler", "CategoricalResampleResults", "fwhm_to_scale", "scale_to_fwhm", "cell_size_m", "recommend_npt", "ScanResampler", "ScanCategoricalResults", "level_for_spacing", "HealpixToUTM", "UTMGrid", "healpix_to_utm", "utm_crs_from_lonlat"]

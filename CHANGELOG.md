@@ -15,6 +15,10 @@
   each level stopping on its own tolerance; `cell_data` is `(L, K)`. The
   corner fill now bridges only gaps up to `jump_factor` times the spacing,
   so a long stretch without data (below the surface) stays NaN (#159).
+- `ScanResampler.resample_categorical` for class fields along a track: each
+  path cell takes the class of the nearest valid sample along the track
+  (earlier sample on ties), never a mix of classes; also returns the
+  along-track distance to that sample (#160).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
