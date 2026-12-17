@@ -99,17 +99,29 @@ def test_spectrum_is_kept():
     assert np.max(np.abs(p_map[1:] / p_in[1:] - 1)) < 0.01
 
 
-# 5. level="auto": the coarsest level whose cell is at most the spacing
+# 5. level="auto": one level finer than the coarsest level whose cell is at most the spacing
 @pytest.mark.parametrize("spacing", [300.0, 6400.0, 50.0])
 def test_auto_level(spacing):
     lon, lat, _ = great_circle(200, spacing)
     op = ScanResampler(lon, lat)
-    assert op.level == level_for_spacing(op.spacing_m)
-    assert cell_size_m(op.level) <= op.spacing_m < cell_size_m(op.level - 1)
+    assert op.level == level_for_spacing(op.spacing_m) + 1
+    assert cell_size_m(op.level - 1) <= op.spacing_m < cell_size_m(op.level - 2)
     assert abs(op.spacing_m - spacing) < 1e-6 * spacing
 
 
 # --- runs, NaN, torch, robust weights
+def test_a_single_dropped_sample_does_not_cut_the_run():
+    # EarthCARE CPR drops about one profile in 14: a step of twice the median
+    lon, lat, _ = great_circle(300, 300.0)
+    t = np.arange(300) * 0.05
+    keep = np.ones(300, dtype=bool)
+    keep[100] = False  # one sample missing: dt = 2 x median, same run
+    keep[[200, 201]] = False  # two in a row: dt = 3 x median, new run
+    op = ScanResampler(lon[keep], lat[keep], level=16, time=t[keep], jump_factor=10.0)
+    assert op.n_runs == 2
+    assert ScanResampler(lon[keep], lat[keep], level=16, time=t[keep], gap_factor=1.5, jump_factor=10.0).n_runs == 3
+
+
 def test_runs_are_cut_at_gaps_and_jumps():
     lon, lat, a = great_circle(300, 300.0)
     t = np.arange(300) * 0.05
