@@ -262,10 +262,61 @@ def test_profile_batch_is_faster_than_level_by_level():
         f"\n{n} samples x {levels} levels: batched {t_batch:.2f} s ({1e3 * per_batch:.1f} ms/level), "
         f"20 separate calls {t_20:.2f} s ({1e3 * per_single:.1f} ms/level)"
     )
-    # CPU torch: the batch is about 4x faster per level; the issue's goal
-    # (the whole batch faster than 20 separate calls, 10x) is left to the
-    # Rust and GPU backends (#162, #164).
-    assert per_batch < 0.5 * per_single
+    # CPU torch: with the fill operator cached (#164), one level costs about
+    # the same batched or alone (the batched sparse products are bound by
+    # memory traffic); the batch must not cost more. The issue's goal (the
+    # whole batch faster than 20 separate calls) is for the Rust and GPU
+    # backends (#162, #164).
+    assert per_batch < 1.5 * per_single
+
+
+# --- GPU (#164): skipped without CUDA
+cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA hardware unavailable")
+
+
+@cuda
+@pytest.mark.parametrize("levels", [None, 50])
+def test_cuda_matches_cpu(levels):
+    lon, lat, a = great_circle(3000, 300.0)
+    vals = smooth(a)
+    if levels:
+        vals = vals[:, None] * np.linspace(1, 2, levels)[None, :]
+    vals = vals.astype(np.float32)
+    w = np.ones_like(vals)
+    w[1000:1060] = 0.0  # a stretch without data: fill and NaN on the device
+    cpu = ScanResampler(lon, lat, level=16, dtype=torch.float32).resample(vals, weights=w)
+    op = ScanResampler(lon, lat, level=16, dtype=torch.float32, device="cuda")
+    gpu = op.resample(torch.as_tensor(vals, device="cuda"), weights=w)
+    assert gpu.cell_data.device.type == "cuda"
+    a_, b_ = cpu.cell_data, gpu.cell_data.cpu().numpy()
+    np.testing.assert_array_equal(np.isnan(a_), np.isnan(b_))
+    ok = np.isfinite(a_)
+    assert np.max(np.abs(a_[ok] - b_[ok])) <= 1e-5 * np.max(np.abs(a_[ok]))
+    np.testing.assert_array_equal(cpu.quality, gpu.quality.cpu().numpy())
+    # numpy in, numpy out, also on the device
+    assert isinstance(op.resample(vals, weights=w, quality=False).cell_data, np.ndarray)
+
+
+@cuda
+def test_cuda_huber_and_categorical():
+    lon, lat, a = great_circle(800, 300.0)
+    vals = smooth(a)
+    vals[400] += 20.0
+    cpu = ScanResampler(lon, lat, level=13).resample(vals, robust="huber")
+    op = ScanResampler(lon, lat, level=13, device="cuda")
+    gpu = op.resample(vals, robust="huber")
+    np.testing.assert_allclose(gpu.cell_data, cpu.cell_data, rtol=0, atol=1e-8)
+    labels = (np.arange(800) // 7) % 3
+    np.testing.assert_array_equal(
+        op.resample_categorical(labels).cell_data,
+        ScanResampler(lon, lat, level=13).resample_categorical(labels).cell_data,
+    )
+
+
+def test_quality_can_be_skipped():
+    lon, lat, a = great_circle(300, 300.0)
+    res = ScanResampler(lon, lat, level=16).resample(smooth(a), quality=False)
+    assert res.quality is None and res.residual is None
 
 
 # --- categorical fields (#160)

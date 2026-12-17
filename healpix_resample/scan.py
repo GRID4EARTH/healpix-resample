@@ -529,10 +529,9 @@ class ScanResampler:
             return m
         if (supported == supported[:, :1]).all():  # one support pattern for every column
             sup = supported[:, 0]
-            G, empty = self._fill_matrix(sup)
-            hole = np.flatnonzero(~sup)
-            filled = G.astype(m.dtype)[hole] @ m
-            filled[empty[hole]] = np.nan
+            Gh, hole, empty_h = self._fill_rows(sup)
+            filled = Gh.astype(m.dtype, copy=False) @ m
+            filled[empty_h] = np.nan
             out = m.copy()
             out[hole] = filled
             return out
@@ -562,6 +561,7 @@ class ScanResampler:
         max_iter: int = 2000,
         robust_iter: int = 5,
         noise=None,
+        quality: bool = True,
     ) -> ResampleResults[T_Array]:
         """Fit the path cells to the samples.
 
@@ -586,6 +586,9 @@ class ScanResampler:
         noise : float or (L,) array, optional
             Sample noise for the ``QUALITY_LARGE_RESIDUAL`` bit; default
             :func:`noise_from_differences` of the used samples.
+        quality : bool
+            Compute ``quality`` and ``residual`` (on CPU). ``False`` skips
+            them (both ``None``), which saves a device-to-host copy on GPU.
 
         Returns
         -------
@@ -643,27 +646,39 @@ class ScanResampler:
                 )
                 m, supported, niter, rel = self._solve(s, w * h, lam, tol, max_iter)
 
-        m_np = m.cpu().numpy()
         sup_np = supported.cpu().numpy()
-        out = self._fill_corners(m_np, sup_np)  # (K, B)
-        quality, residual = self._quality(
-            out, sup_np, s.cpu().numpy(), w0.cpu().numpy() if weights is not None else None,
-            finite.cpu().numpy(), noise,
-        )
-        out, quality, residual = out.T, quality.T, residual.T  # (B, K)
+        if m.device.type == "cpu":
+            out = self._fill_corners(m.numpy(), sup_np)  # (K, B)
+        else:
+            out = self._fill_corners_device(m, sup_np)  # (K, B) tensor, on the device
         self.supported = sup_np[:, 0] if one else sup_np.T
+        if quality:
+            out_np = out if isinstance(out, np.ndarray) else out.cpu().numpy()
+            q, res_ = self._quality(
+                out_np, sup_np, s.cpu().numpy(), w0.cpu().numpy() if weights is not None else None,
+                finite.cpu().numpy(), noise,
+            )
+            q, res_ = q.T, res_.T
+            if one:
+                q, res_ = q[0], res_[0]
+        else:
+            q = res_ = None
+        out = out.T  # (B, K)
         if one:
-            out, quality, residual = out[0], quality[0], residual[0]
+            out = out[0]
 
         if is_torch:
             cell_data = torch.as_tensor(out, dtype=self.dtype, device=self.device)
             cell_ids = torch.as_tensor(self.cell_ids, device=self.device)
-            quality = torch.as_tensor(quality, device=self.device)
-            residual = torch.as_tensor(residual, dtype=self.dtype, device=self.device)
+            if q is not None:
+                q = torch.as_tensor(q, device=self.device)
+                res_ = torch.as_tensor(res_, dtype=self.dtype, device=self.device)
             niters, norms = niter, rel
         else:
-            cell_data, cell_ids = out, self.cell_ids.copy()
+            cell_data = out if isinstance(out, np.ndarray) else out.cpu().numpy()
+            cell_ids = self.cell_ids.copy()
             niters, norms = niter.numpy(), rel.numpy()
+        quality, residual = q, res_
         return ResampleResults(
             cell_data=cell_data,
             cell_ids=cell_ids,
@@ -672,6 +687,46 @@ class ScanResampler:
             quality=quality,
             residual=residual,
         )
+
+    def _fill_rows(self, sup: np.ndarray):
+        """Rows of the fill operator for the cells to fill, for the support
+        pattern ``sup`` (K,): ``(G[hole], hole, rows of G[hole] that stay
+        NaN)``. The last pattern is cached: repeated calls with the same
+        flags (the usual case) do not rebuild it."""
+        key = sup.tobytes()
+        cached = getattr(self, "_fill_rows_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        G, empty = self._fill_matrix(sup)
+        hole = np.flatnonzero(~sup)
+        value = (G[hole].tocsr(), hole, np.flatnonzero(empty[hole]))
+        self._fill_rows_cache = (key, value)
+        return value
+
+    def _fill_corners_device(self, m: torch.Tensor, supported: np.ndarray) -> torch.Tensor:
+        """:meth:`_fill_corners` for a tensor on a device: the fill operator
+        is built on CPU and applied there, without moving ``m`` to the host
+        when all columns share one support pattern."""
+        if bool(supported.all()):
+            return m
+        if not (supported == supported[:, :1]).all():
+            out = self._fill_corners(m.cpu().numpy(), supported)
+            return torch.as_tensor(out, device=m.device)
+        sup = supported[:, 0]
+        key = sup.tobytes()
+        cached = getattr(self, "_fill_cache", None)
+        if cached is None or cached[0] != key:
+            Gh_np, hole, empty_h = self._fill_rows(sup)
+            Gh = self._torch_csr(Gh_np)
+            hole_t = torch.as_tensor(hole, device=m.device)
+            empty_t = torch.as_tensor(empty_h, device=m.device)
+            self._fill_cache = cached = (key, Gh, hole_t, empty_t)
+        _, Gh, hole_t, empty_t = cached
+        filled = Gh.to(m.dtype) @ m
+        filled[empty_t] = torch.nan
+        out = m.clone()
+        out[hole_t] = filled
+        return out
 
     def _quality(self, out, supported, s, w0, finite, noise):
         """Quality bits and residual per cell, (K, B) each (see ``QUALITY_*``)."""
@@ -695,10 +750,17 @@ class ScanResampler:
         if noise is None:
             noise = noise_from_differences(np.where(used, s, np.nan), used, self.run_id)
         noise = np.broadcast_to(np.asarray(noise, dtype=np.float64).reshape(-1), (B,))
-        su = self._sample_unknown
+        # largest |map - sample| per cell: samples sorted by cell, segment max
+        if not hasattr(self, "_seg"):
+            rows = np.flatnonzero(valid_pos)
+            order = rows[np.argsort(self._sample_unknown[rows], kind="stable")]
+            cells = self._sample_unknown[order]
+            starts = np.flatnonzero(np.r_[True, cells[1:] != cells[:-1]])
+            self._seg = (order, starts, cells[starts])
+        order, starts, seg_cells = self._seg
         absmax = np.zeros((K, B))
-        rows = np.flatnonzero(valid_pos)
-        np.maximum.at(absmax, su[rows], np.abs(e[rows]))
+        if order.size:
+            absmax[seg_cells] = np.maximum.reduceat(np.abs(e[order]), starts, axis=0)
         q = np.zeros((K, B), dtype=np.uint8)
         q[(n_used == 0) & np.isfinite(out)] |= QUALITY_INTERPOLATED
         q[(S @ left_out.astype(np.float64)) > 0] |= QUALITY_FLAGGED_LEFT_OUT
