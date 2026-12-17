@@ -119,9 +119,11 @@ class ScanResampler:
         Sample positions in degrees, in acquisition order. Samples with a
         non-finite position are ignored (they get no row in the operator).
     level : int or "auto"
-        HEALPix level. ``"auto"``: the coarsest level whose cell is at most
-        the median along-track spacing. Cells clearly smaller than the
-        spacing (one or two levels finer) give the best fit.
+        HEALPix level. ``"auto"``: one level finer than
+        :func:`level_for_spacing` of the median along-track spacing, i.e.
+        cells of a quarter to a half of the spacing. On EarthCARE CPR and
+        ATLID profiles the coarser level gives back the samples to only
+        ~1e-3 (relative rms), this one to 3e-6..5e-5.
     time : array-like, shape (N,), optional
         Sample times (``datetime64`` or seconds), used to cut runs at time
         gaps.
@@ -130,7 +132,9 @@ class ScanResampler:
     gap_factor, jump_factor : float
         A time step larger than ``gap_factor`` times the median step, or a
         jump larger than ``jump_factor`` times the median spacing, starts a
-        new run.
+        new run. The default ``gap_factor=2.5`` keeps one run across a
+        single dropped sample (a step of twice the median), which EarthCARE
+        CPR does about once every 14 profiles.
     nest : bool
         Nested (default) or ring indexing.
     ellipsoid : str
@@ -163,7 +167,7 @@ class ScanResampler:
         *,
         time=None,
         runs=None,
-        gap_factor: float = 1.5,
+        gap_factor: float = 2.5,
         jump_factor: float = 5.0,
         nest: bool = True,
         ellipsoid: str = "WGS84",
@@ -210,7 +214,7 @@ class ScanResampler:
         if level == "auto":
             if not np.isfinite(self.spacing_m):
                 raise ValueError("level='auto' needs at least two distinct sample positions")
-            level = level_for_spacing(self.spacing_m)
+            level = min(level_for_spacing(self.spacing_m) + 1, 29)
         self.level = int(level)
 
         vrun = np.concatenate([[0], np.cumsum(brk)]).astype(np.int64)
