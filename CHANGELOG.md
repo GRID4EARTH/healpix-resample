@@ -46,6 +46,12 @@
   `notebooks/serve_local_zarr.py` serves private stores on localhost so
   Gridlook can show them without publishing them (#165).
 - User guide page `Along-track data (ScanResampler)` and API entries (#166).
+- `ScanResampler` in the README (table, an along-track section with an
+  example) and on the documentation home page; new executed tutorial
+  `Along-track data with ScanResampler` (synthetic track: cells crossed
+  shown against `BilinearResampler`, along-track plot, quality bits,
+  curtain, classes); the user guide page opens with what the resampler
+  returns, concretely.
 - The neighbour search of the KNN-based resamplers (`PSFResampler` among
   them) runs in the Rust extension on CPU: `backend="auto" | "rust" |
   "torch"` on `KNeighborsResampler` and its subclasses, `"auto"` picking Rust

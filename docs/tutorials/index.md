@@ -21,6 +21,12 @@ Learn to resample scattered point data onto a HEALPix grid in four steps.
 Compact synthetic examples for every continuous, conservative, categorical, and bitmask resampler.
 :::
 
+:::{grid-item-card} Along-track data (ScanResampler)
+:link: scan_along_track
+:link-type: doc
+Put an altimeter, radar or lidar track on HEALPix: the cells the track crosses, profiles (curtains), classes, quality flags, and why 2-D resamplers leave gaps on a line.
+:::
+
 :::{grid-item-card} Parent-cell subsetting
 :link: 5parent_cell_subsetting
 :link-type: doc
@@ -53,6 +59,7 @@ Run only the batch-scaling throughput benchmark — with the archived Sentinel-2
 zenodo_resamplers
 quickstart
 4resamplers
+scan_along_track
 5parent_cell_subsetting
 healpix_to_utm
 reproduce_paper
