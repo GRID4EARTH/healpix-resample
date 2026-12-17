@@ -1,5 +1,7 @@
 """Tests of ScanResampler (issue #158)."""
 
+import os
+
 import healpix_geo
 import numpy as np
 import pytest
@@ -184,6 +186,86 @@ def test_huber_weights_reduce_an_unflagged_spike():
     err_plain = np.abs(plain.cell_data[cells] - truth).max()
     err_robust = np.abs(robust.cell_data[cells] - truth).max()
     assert err_robust < 0.5 * err_plain
+
+
+def test_long_unweighted_stretch_is_not_filled():
+    lon, lat, a = great_circle(600, 300.0)
+    s = smooth(a)
+    w = np.ones_like(s)
+    w[200:230] = 0.0  # 9 km without data: not a corner
+    op = ScanResampler(lon, lat, level=16)
+    res = op.resample(s, weights=w)
+    inside = np.unique(op.matrix[205:225].nonzero()[1])
+    assert np.isnan(res.cell_data[inside]).all()
+    outside = np.unique(op.matrix[:190].nonzero()[1])
+    assert np.isfinite(res.cell_data[outside]).all()
+
+
+# --- profiles (#159): one operator, one batched solve for all levels
+def curtain(n, levels, seed=159):
+    lon, lat, a = great_circle(n, 300.0)
+    z = np.linspace(0.0, 1.0, levels)
+    rng = np.random.default_rng(seed)
+    vals = smooth(a)[:, None] * (1.0 + z[None, :]) + 0.1 * rng.standard_normal((n, levels))
+    return lon, lat, a, vals
+
+
+def test_profiles_equal_separate_calls():
+    lon, lat, _, vals = curtain(1500, 200)
+    op = ScanResampler(lon, lat, level=16, dtype=torch.float32)
+    batched = op.resample(vals)
+    assert batched.cell_data.shape == (200, op.K)
+    assert batched.cg_niters.shape == (200,)
+    for lev in range(200):
+        single = op.resample(vals[:, lev]).cell_data
+        np.testing.assert_allclose(batched.cell_data[lev], single, rtol=0, atol=1e-6 * np.abs(vals).max())
+    back = op.at_samples(batched.cell_data)
+    assert back.shape == (200, 1500)
+
+
+def test_profile_level_without_data_is_nan_there_only():
+    lon, lat, _, vals = curtain(800, 5)
+    w = np.ones_like(vals)
+    w[300:400, 2] = 0.0  # 30 km of level 2 below the surface
+    op = ScanResampler(lon, lat, level=16)
+    res = op.resample(vals, weights=w)
+    gap_cells = np.unique(op.matrix[310:390].nonzero()[1])
+    assert np.isnan(res.cell_data[2, gap_cells]).all()
+    ref = op.resample(vals[:, [0, 1, 3, 4]]).cell_data
+    np.testing.assert_allclose(res.cell_data[[0, 1, 3, 4]], ref, atol=1e-12)
+    np.testing.assert_allclose(
+        res.cell_data[2], op.resample(vals[:, 2], weights=w[:, 2]).cell_data, atol=1e-12
+    )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CI") == "true",
+    reason="wall-clock ratio: too noisy on shared CI runners (failed 1 run in 4 on macOS)",
+)
+def test_profile_batch_is_faster_than_level_by_level():
+    import time
+
+    n, levels = 125_000, 200
+    lon, lat, a = great_circle(n, 300.0, lat0=-60.0, az_deg=80.0)
+    vals = (smooth(a)[:, None] * np.linspace(1, 2, levels)[None, :]).astype(np.float32)
+    op = ScanResampler(lon, lat, level=16, dtype=torch.float32)
+    op.resample(vals[:, :2])  # warm-up
+    t0 = time.perf_counter()
+    op.resample(vals)
+    t_batch = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    for lev in range(20):
+        op.resample(vals[:, lev])
+    t_20 = time.perf_counter() - t0
+    per_batch, per_single = t_batch / levels, t_20 / 20
+    print(
+        f"\n{n} samples x {levels} levels: batched {t_batch:.2f} s ({1e3 * per_batch:.1f} ms/level), "
+        f"20 separate calls {t_20:.2f} s ({1e3 * per_single:.1f} ms/level)"
+    )
+    # CPU torch: the batch is about 4x faster per level; the issue's goal
+    # (the whole batch faster than 20 separate calls, 10x) is left to the
+    # Rust and GPU backends (#162, #164).
+    assert per_batch < 0.5 * per_single
 
 
 def test_cell_order():

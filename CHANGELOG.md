@@ -10,6 +10,11 @@
   matching the spacing), runs cut at time gaps (`gap_factor=2.5`: a single
   dropped sample does not cut) and jumps, zero weights for flagged or NaN
   samples, optional Huber weights (#158).
+- `ScanResampler.resample` takes profiles, `values` of shape `(N, L)` with
+  weights of the same shape: one operator, one batched conjugate gradient,
+  each level stopping on its own tolerance; `cell_data` is `(L, K)`. The
+  corner fill now bridges only gaps up to `jump_factor` times the spacing,
+  so a long stretch without data (below the surface) stays NaN (#159).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and

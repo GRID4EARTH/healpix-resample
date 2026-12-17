@@ -293,15 +293,29 @@ class ScanResampler:
         self._node_unknown = node_unknown
         self._node_run = node_run
         self._node_g = node_g
+        # node -> unknown summing matrix, for the corner fill
+        self._node_to_unknown = sp.csr_matrix(
+            (np.ones(node_unknown.size), (node_unknown, np.arange(node_unknown.size))),
+            shape=(self.K, node_unknown.size),
+        )
+        run_first = np.searchsorted(node_run, np.arange(self.n_runs), side="left")
+        run_last = np.searchsorted(node_run, np.arange(self.n_runs), side="right") - 1
+        self._node_run_first = run_first[node_run]
+        self._node_run_last = run_last[node_run]
         self.run_id = np.full(self.N, -1, dtype=np.int64)
         self.run_id[vidx] = vrun
         self.abscissa_m = np.full(self.N, np.nan)
         self.abscissa_m[vidx] = a
+        # longest along-track gap the corner fill bridges (and the distance
+        # it extends the map past the last constrained cell of a run)
+        spacing = self.spacing_m if np.isfinite(self.spacing_m) else cell_size_m(self.level)
+        self.max_fill_gap_m = float(jump_factor * spacing)
 
         A = self.matrix
         At = A.T.tocsr()
         self._A = self._torch_csr(A)
         self._At = self._torch_csr(At)
+        self._Asq_t = self._torch_csr(At.multiply(At).tocsr())
 
     # ------------------------------------------------------------------
     def _torch_csr(self, m: sp.csr_matrix) -> torch.Tensor:
@@ -314,78 +328,152 @@ class ScanResampler:
         ).to(self.device)
 
     def at_samples(self, cell_data: T_Array) -> T_Array:
-        """The map read back at the samples: ``A @ cell_data`` (shape (N,)).
+        """The map read back at the samples: ``A @ cell_data``.
 
-        Cells with NaN contribute NaN; samples with no valid position give 0.
+        ``cell_data`` of shape (K,) gives (N,); (L, K) gives (L, N). Cells
+        with NaN contribute NaN; samples with no valid position give 0.
         """
         if isinstance(cell_data, torch.Tensor):
-            x = cell_data.to(self.device, self.dtype).reshape(-1, 1)
-            return (self._A @ x).reshape(-1)
-        return self.matrix @ np.asarray(cell_data, dtype=np.float64)
+            x = cell_data.to(self.device, self.dtype)
+            one = x.ndim == 1
+            out = (self._A @ x.reshape(-1, self.K).T).T
+            return out[0] if one else out
+        x = np.asarray(cell_data, dtype=np.float64)
+        out = (self.matrix @ x.reshape(-1, self.K).T).T
+        return out[0] if x.ndim == 1 else out
 
     # ------------------------------------------------------------------
     def _solve(self, s, w, lam, tol, max_iter):
-        """Damped weighted fit around the weighted cell mean; returns m, support."""
+        """Damped weighted fit around the weighted cell mean, all columns at once.
+
+        ``s`` and ``w`` are (N, B). Returns m (K, B), supported (K, B),
+        iterations (B,) and relative residuals (B,). Each column stops on
+        its own tolerance.
+        """
         A, At = self._A, self._At
-        sup = (At @ w[:, None]).reshape(-1)
+        sup = At @ w
         supported = sup > 0
-        m_ref = torch.zeros(self.K, dtype=self.dtype, device=self.device)
-        m_ref[supported] = (At @ (w * s)[:, None]).reshape(-1)[supported] / sup[supported]
-        r = s - (A @ m_ref[:, None]).reshape(-1)
-        mask = supported.to(self.dtype)
-        b = (At @ (w * r)[:, None]).reshape(-1) * mask
-        # diag(A^T W A) sets the scale of the damping
-        Asq = torch.sparse_csr_tensor(
-            self._At.crow_indices(), self._At.col_indices(), self._At.values() ** 2,
-            size=self._At.shape,
-            check_invariants=False,
-        )
-        diag = (Asq @ w[:, None]).reshape(-1)
-        lam_eff = float(lam) * (diag[supported].mean().item() if bool(supported.any()) else 1.0)
+        # A >= 0, so At @ (w * z) is exactly 0 on unsupported unknowns: the
+        # iterates stay 0 there without a mask.
+        m_ref = (At @ (w * s)) / sup.clamp(min=torch.finfo(self.dtype).tiny)
+        m_ref.masked_fill_(~supported, 0.0)
+        wr = s - A @ m_ref
+        wr.mul_(w)
+        b = At @ wr
+        del wr
+        diag = self._Asq_t @ w
+        nsup = supported.sum(0)
+        mean_diag = (diag * supported).sum(0) / nsup.clamp(min=1)
+        mean_diag = torch.where(nsup > 0, mean_diag, torch.ones_like(mean_diag))
+        lam_eff = float(lam) * mean_diag  # (B,)
 
-        def op(x):
-            return ((At @ (w * (A @ x[:, None]).reshape(-1))[:, None]).reshape(-1) + lam_eff * x) * mask
-
+        B = s.shape[1]
         x = torch.zeros_like(b)
-        res = b.clone()
+        res = b
         pdir = res.clone()
-        rr = torch.dot(res, res)
-        bnorm = torch.sqrt(torch.dot(b, b)).item()
-        niter = 0
-        if bnorm > 0:
-            for niter in range(1, max_iter + 1):
-                Ap = op(pdir)
-                alpha = rr / torch.dot(pdir, Ap)
-                x = x + alpha * pdir
-                res = res - alpha * Ap
-                rr_new = torch.dot(res, res)
-                if math.sqrt(rr_new.item()) <= tol * bnorm:
-                    rr = rr_new
-                    break
-                pdir = res + (rr_new / rr) * pdir
-                rr = rr_new
-        rel = math.sqrt(rr.item()) / bnorm if bnorm > 0 else 0.0
-        return m_ref + x, supported, niter, rel
+        rr = (res * res).sum(0)
+        bnorm = torch.sqrt(rr)
+        tol = max(float(tol), 10.0 * torch.finfo(self.dtype).eps)
+        limit = tol * bnorm
+        active = bnorm > 0
+        niters = torch.zeros(B, dtype=torch.int64)
+        for it in range(1, max_iter + 1):
+            if not bool(active.any()):
+                break
+            t = A @ pdir
+            t.mul_(w)
+            Ap = At @ t
+            del t
+            Ap.add_(pdir * lam_eff)
+            pAp = (pdir * Ap).sum(0)
+            ok = active & (pAp > 0)
+            alpha = torch.where(ok, rr / torch.where(ok, pAp, torch.ones_like(pAp)), torch.zeros_like(pAp))
+            x.add_(pdir * alpha)
+            res.sub_(Ap * alpha)
+            del Ap
+            rr_new = (res * res).sum(0)
+            niters[active.cpu()] = it
+            active = ok & (torch.sqrt(rr_new) > limit)
+            beta = torch.where(active, rr_new / torch.where(rr > 0, rr, torch.ones_like(rr)), torch.zeros_like(rr))
+            pdir.mul_(beta).add_(res)
+            rr = rr_new
+        rel = torch.where(bnorm > 0, torch.sqrt(rr) / torch.where(bnorm > 0, bnorm, torch.ones_like(bnorm)), torch.zeros_like(bnorm))
+        x.add_(m_ref)
+        return x, supported, niters, rel.cpu()
+
+    def _fill_matrix(self, sup: np.ndarray):
+        """Corner-fill operator for one support pattern ``sup`` (K,).
+
+        Returns ``G`` (K, K) such that ``G @ m`` gives every unknown the mean,
+        over its nodes, of the node values below, and the unknowns left
+        without any value. A node of a constrained unknown keeps its value. A
+        node between two constrained nodes of its run takes their linear
+        interpolation along the path when they are at most
+        ``max_fill_gap_m`` apart; a node before the first or after the last
+        constrained node of its run takes that node's value within half that
+        distance. Other nodes have no value.
+        """
+        nu, ng = self._node_unknown, self._node_g
+        Nn = nu.size
+        known = sup[nu]
+        idx = np.arange(Nn)
+        prev = np.maximum.accumulate(np.where(known, idx, -1))
+        nxt = np.minimum.accumulate(np.where(known, idx, Nn)[::-1])[::-1]
+        has_p = prev >= self._node_run_first
+        has_n = nxt <= self._node_run_last
+        pc = np.clip(prev, 0, Nn - 1)
+        nc = np.clip(nxt, 0, Nn - 1)
+        gp, gn = ng[pc], ng[nc]
+        gap = self.max_fill_gap_m
+        free = ~known
+        both = free & has_p & has_n & (gn - gp <= gap)
+        only_p = free & has_p & ~has_n & (ng - gp <= gap / 2)
+        only_n = free & has_n & ~has_p & (gn - ng <= gap / 2)
+        t = np.zeros(Nn)
+        span = gn - gp
+        t[both] = np.where(span[both] > 0, (ng[both] - gp[both]) / np.where(span[both] > 0, span[both], 1.0), 0.0)
+        ik, ib, ip, inn = (np.flatnonzero(x) for x in (known, both, only_p, only_n))
+        rows = np.concatenate([ik, ib, ib, ip, inn])
+        cols = np.concatenate([nu[ik], nu[pc[ib]], nu[nc[ib]], nu[pc[ip]], nu[nc[inn]]])
+        vals = np.concatenate([np.ones(ik.size), 1.0 - t[ib], t[ib], np.ones(ip.size), np.ones(inn.size)])
+        F = sp.csr_matrix((vals, (rows, cols)), shape=(Nn, self.K))
+        node_ok = (known | both | only_p | only_n).astype(np.float64)
+        cnt = self._node_to_unknown @ node_ok
+        inv = np.where(cnt > 0, 1.0 / np.where(cnt > 0, cnt, 1.0), 0.0)
+        G = (sp.diags(inv) @ self._node_to_unknown @ F).tocsr()
+        return G, cnt == 0
 
     def _fill_corners(self, m: np.ndarray, supported: np.ndarray) -> np.ndarray:
-        """Unconstrained path cells: linear interpolation along the path."""
-        nu, nrun, ng = self._node_unknown, self._node_run, self._node_g
-        nsup = supported[nu]
-        val = np.full(nu.size, np.nan)
-        for r in np.unique(nrun):
-            sel = np.flatnonzero(nrun == r)
-            known = sel[nsup[sel]]
-            if known.size == 0:
+        """Fill the path cells without a weighted sample (see :meth:`_fill_matrix`).
+
+        ``m`` and ``supported`` are (K, B); columns with the same support
+        share one fill operator.
+        """
+        if bool(supported.all()):
+            return m
+        if (supported == supported[:, :1]).all():  # one support pattern for every column
+            sup = supported[:, 0]
+            G, empty = self._fill_matrix(sup)
+            hole = np.flatnonzero(~sup)
+            filled = G.astype(m.dtype)[hole] @ m
+            filled[empty[hole]] = np.nan
+            out = m.copy()
+            out[hole] = filled
+            return out
+        keys = np.packbits(supported, axis=0).T
+        _, first, group = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+        out = np.where(supported, m, np.nan).astype(m.dtype)
+        for gi, c0 in enumerate(first):
+            cols = np.flatnonzero(group.reshape(-1) == gi)
+            sup = supported[:, c0]
+            if sup.all():
                 continue
-            val[sel] = np.interp(ng[sel], ng[known], m[nu[known]])
-        out = m.copy()
-        hole = ~supported
-        if hole.any():
-            tot = np.bincount(nu, weights=np.nan_to_num(val), minlength=self.K)
-            cnt = np.bincount(nu, weights=np.isfinite(val).astype(float), minlength=self.K)
-            with np.errstate(invalid="ignore", divide="ignore"):
-                filled = tot / cnt
-            out[hole] = filled[hole]
+            G, empty = self._fill_matrix(sup)
+            G = G.astype(m.dtype)
+            hole = ~sup
+            filled = G[hole] @ m[:, cols]
+            filled[empty[hole]] = np.nan
+            out[np.ix_(hole, cols)] = filled
         return out
 
     def resample(
@@ -402,38 +490,49 @@ class ScanResampler:
 
         Parameters
         ----------
-        values : array-like, shape (N,)
-            Sample values. NaN samples get a zero weight.
+        values : array-like, shape (N,) or (N, L)
+            Sample values; with a second axis (the levels of a profile, or
+            any batch), the operator is built once and every column is
+            fitted with it, each with its own weights. NaN samples get a
+            zero weight.
         lam : float
             Damping of the correction around the weighted cell mean,
-            relative to the mean diagonal of ``A^T W A``.
-        weights : array-like, shape (N,), optional
+            relative to the mean diagonal of ``A^T W A`` (per column).
+        weights : array-like, shape (N,) or like ``values``, optional
             Sample weights; 0 leaves a sample out (for example a sample
-            flagged by the product).
+            flagged by the product). A (N,) array applies to every column.
         robust : {None, "huber"}
             ``"huber"``: iteratively reweighted fit against spikes.
-        tol, max_iter : conjugate-gradient stopping (relative residual).
+        tol, max_iter : conjugate-gradient stopping (relative residual,
+            per column).
         robust_iter : number of reweighting passes with ``robust``.
 
         Returns
         -------
         ResampleResults
-            ``cell_data`` (K,) on ``cell_ids``; NaN on the cells of runs with
-            no weighted sample. ``cg_niters`` and ``cg_residual_norms`` give
-            the last solve.
+            ``cell_data`` (K,) for (N,) values, (L, K) for (N, L) values, on
+            ``cell_ids``. Path cells with no weighted sample are filled along
+            the path (see :meth:`_fill_corners`) or NaN. ``cg_niters`` and
+            ``cg_residual_norms`` give the last solve, per column.
         """
         is_torch = isinstance(values, torch.Tensor)
-        s = torch.as_tensor(_as_numpy(values), dtype=self.dtype).reshape(-1).to(self.device)
-        if s.numel() != self.N:
-            raise ValueError(f"values has {s.numel()} samples, the operator {self.N}")
+        s = torch.as_tensor(_as_numpy(values), dtype=self.dtype).to(self.device)
+        if s.ndim not in (1, 2) or s.shape[0] != self.N:
+            raise ValueError(f"values must be (N,) or (N, L) with N={self.N}, got {tuple(s.shape)}")
+        one = s.ndim == 1
+        if one:
+            s = s[:, None]
         if weights is None:
             w = torch.ones_like(s)
         else:
-            w = torch.as_tensor(_as_numpy(weights), dtype=self.dtype).reshape(-1).to(self.device)
-            if w.numel() != self.N:
-                raise ValueError("weights must have the same size as values")
+            w = torch.as_tensor(_as_numpy(weights), dtype=self.dtype).to(self.device)
+            if w.ndim == 1:
+                w = w[:, None]
+            if w.shape[0] != self.N or w.shape[1] not in (1, s.shape[1]):
+                raise ValueError("weights must be (N,) or have the shape of values")
             if bool((w < 0).any()):
                 raise ValueError("weights must be non-negative")
+            w = w.expand_as(s).clone()
         finite = torch.isfinite(s)
         w = torch.where(finite, w, torch.zeros_like(w))
         s = torch.where(finite, s, torch.zeros_like(s))
@@ -443,31 +542,34 @@ class ScanResampler:
         m, supported, niter, rel = self._solve(s, w, lam, tol, max_iter)
         if robust == "huber":
             for _ in range(int(robust_iter)):
-                e = s - (self._A @ m[:, None]).reshape(-1)
+                e = s - self._A @ m
                 on = w > 0
                 if not bool(on.any()):
                     break
-                eo = e[on]
-                sigma = 1.4826 * torch.median(torch.abs(eo - torch.median(eo))).item()
-                if sigma <= 0:
-                    break
+                eo = torch.where(on, e, torch.nan)
+                med = torch.nanmedian(eo, dim=0).values
+                sigma = 1.4826 * torch.nanmedian(torch.abs(eo - med), dim=0).values
+                sigma = torch.nan_to_num(sigma, nan=0.0)
                 c = _HUBER_K * sigma
-                h = torch.where(torch.abs(e) <= c, torch.ones_like(e), c / torch.abs(e))
+                h = torch.where(
+                    (torch.abs(e) <= c) | (c <= 0), torch.ones_like(e), c / torch.abs(e)
+                )
                 m, supported, niter, rel = self._solve(s, w * h, lam, tol, max_iter)
 
         m_np = m.cpu().numpy()
         sup_np = supported.cpu().numpy()
-        out = self._fill_corners(m_np, sup_np)
-        self.supported = sup_np
+        out = self._fill_corners(m_np, sup_np).T  # (B, K)
+        self.supported = sup_np[:, 0] if one else sup_np.T
+        if one:
+            out = out[0]
 
         if is_torch:
             cell_data = torch.as_tensor(out, dtype=self.dtype, device=self.device)
             cell_ids = torch.as_tensor(self.cell_ids, device=self.device)
-            niters = torch.tensor([niter])
-            norms = torch.tensor([rel])
+            niters, norms = niter, rel
         else:
             cell_data, cell_ids = out, self.cell_ids.copy()
-            niters, norms = np.array([niter]), np.array([rel])
+            niters, norms = niter.numpy(), rel.numpy()
         return ResampleResults(
             cell_data=cell_data, cell_ids=cell_ids, cg_residual_norms=norms, cg_niters=niters
         )
