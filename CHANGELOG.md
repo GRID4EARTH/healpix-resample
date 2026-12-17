@@ -46,6 +46,15 @@
   `notebooks/serve_local_zarr.py` serves private stores on localhost so
   Gridlook can show them without publishing them (#165).
 - User guide page `Along-track data (ScanResampler)` and API entries (#166).
+- The neighbour search of the KNN-based resamplers (`PSFResampler` among
+  them) runs in the Rust extension on CPU: `backend="auto" | "rust" |
+  "torch"` on `KNeighborsResampler` and its subclasses, `"auto"` picking Rust
+  when the extension is installed. Same cells, links, distances and maps as
+  the torch code, bit for bit on x86-64 (on arm64 a cell sitting exactly at
+  the selection threshold can flip, by last-bit rounding). On a 250 000-sample
+  patch (`benchmarks/psf_benchmark.py`): operator build 2.6-2.8x faster,
+  `PSFResampler` end to end 1.8-2.0x on 4 threads, 1.5x on 16. The Conjugate
+  Gradient stays in torch/scipy (#163).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and

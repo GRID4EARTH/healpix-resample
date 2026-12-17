@@ -1,14 +1,16 @@
 //! Compiled kernels of healpix-resample (``healpix_resample._rust``).
 //!
-//! Laid out per algorithm: ``scan`` (ScanResampler), ``common`` (sparse
-//! products shared by the algorithms).
+//! Laid out per algorithm: ``scan`` (ScanResampler), ``knn`` (neighbour
+//! search of the KNN-based resamplers, PSFResampler among them), ``common``
+//! (sparse products, sorting and thread pools shared by the algorithms).
 
 mod common;
+mod knn;
 mod scan;
 
 use common::csr::Csr;
 use numpy::ndarray::{Array1, Array2};
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -95,7 +97,7 @@ fn scan_solve<'py>(
     let s_flat = s.as_slice().map_err(|_| PyValueError::new_err("s must be C-contiguous"))?;
     let w_flat = w.as_slice().map_err(|_| PyValueError::new_err("w must be C-contiguous"))?;
     let status = py.allow_threads(|| {
-        let mut run = || {
+        let run = || {
             // levels as contiguous rows: (n, b) -> (b, n), in parallel blocks
             let st = common::transpose::to_rows(s_flat, n, b);
             let wt = common::transpose::to_rows(w_flat, n, b);
@@ -118,17 +120,7 @@ fn scan_solve<'py>(
                     .for_each(|(j, ((mrow, srow), (it, rl)))| solve(j, false, mrow, srow, it, rl));
             }
         };
-        match threads {
-            Some(t) if t > 0 => rayon::ThreadPoolBuilder::new()
-                .num_threads(t)
-                .build()
-                .map(|pool| pool.install(run))
-                .map_err(|e| e.to_string()),
-            _ => {
-                run();
-                Ok(())
-            }
-        }
+        common::with_threads(threads, run)
     });
     status.map_err(PyValueError::new_err)?;
 
@@ -142,6 +134,92 @@ fn scan_solve<'py>(
     ))
 }
 
+/// Sorted distinct values of ``v`` (uint64) and the position of each entry's
+/// value among them: ``np.unique(v, return_inverse=True)``, sorted in
+/// parallel.
+#[pyfunction]
+#[pyo3(signature = (v, threads=None))]
+fn unique_inverse<'py>(
+    py: Python<'py>,
+    v: PyReadonlyArray1<'py, u64>,
+    threads: Option<usize>,
+) -> PyResult<(Bound<'py, PyArray1<u64>>, Bound<'py, PyArray1<i64>>)> {
+    let s = v.as_slice()?;
+    let (u, inv) = py
+        .allow_threads(|| common::with_threads(threads, || common::unique::unique_inverse(s)))
+        .map_err(PyValueError::new_err)?;
+    Ok((u.into_pyarray(py), inv.into_pyarray(py)))
+}
+
+/// Per-cell sums of the Gaussian weights of the threshold stage of the
+/// neighbour search (see ``knn.rs``). ``nb`` (nu, kw): indices into
+/// ``xyz_c`` (u, 3); ``inv`` (n,); ``xyz`` (n, 3). Returns (u,).
+#[pyfunction]
+#[pyo3(signature = (nb, inv, xyz_c, xyz, radius, sigma, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn knn_weight_sums<'py>(
+    py: Python<'py>,
+    nb: PyReadonlyArray2<'py, i64>,
+    inv: PyReadonlyArray1<'py, i64>,
+    xyz_c: PyReadonlyArray2<'py, f64>,
+    xyz: PyReadonlyArray2<'py, f64>,
+    radius: f64,
+    sigma: f64,
+    threads: Option<usize>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let kw = nb.shape()[1];
+    let nu = nb.shape()[0];
+    let u = xyz_c.shape()[0];
+    let (nb, inv, xyz_c, xyz) = (nb.as_slice()?, inv.as_slice()?, xyz_c.as_slice()?, xyz.as_slice()?);
+    if xyz.len() != 3 * inv.len() {
+        return Err(PyValueError::new_err("xyz must be (n, 3) with n = len(inv)"));
+    }
+    if inv.iter().any(|&i| i < 0 || i as usize >= nu) || nb.iter().any(|&c| c < 0 || c as usize >= u) {
+        return Err(PyValueError::new_err("index out of range"));
+    }
+    let sums = py
+        .allow_threads(|| common::with_threads(threads, || knn::weight_sums(nb, kw, inv, xyz_c, xyz, radius, sigma)))
+        .map_err(PyValueError::new_err)?;
+    Ok(sums.into_pyarray(py))
+}
+
+/// The ``kk`` nearest kept cells of each sample among its neighbourhood
+/// (see ``knn.rs``). Returns distances and kept indices, (t, kk) each.
+#[pyfunction]
+#[pyo3(signature = (nb, inv, cell_sorted, order, xyz_keep, xyz, radius, kk, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn knn_nearest<'py>(
+    py: Python<'py>,
+    nb: PyReadonlyArray2<'py, i64>,
+    inv: PyReadonlyArray1<'py, i64>,
+    cell_sorted: PyReadonlyArray1<'py, i64>,
+    order: PyReadonlyArray1<'py, i64>,
+    xyz_keep: PyReadonlyArray2<'py, f64>,
+    xyz: PyReadonlyArray2<'py, f64>,
+    radius: f64,
+    kk: usize,
+    threads: Option<usize>,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>)> {
+    let ks = nb.shape()[1];
+    let nu = nb.shape()[0];
+    let (nb, inv) = (nb.as_slice()?, inv.as_slice()?);
+    let (cs, ord, xk, x) = (cell_sorted.as_slice()?, order.as_slice()?, xyz_keep.as_slice()?, xyz.as_slice()?);
+    let t = inv.len();
+    if x.len() != 3 * t || cs.len() != ord.len() || xk.len() != 3 * cs.len() || kk == 0 {
+        return Err(PyValueError::new_err("inconsistent shapes"));
+    }
+    if inv.iter().any(|&i| i < 0 || i as usize >= nu) || ord.iter().any(|&o| o < 0 || o as usize >= cs.len()) {
+        return Err(PyValueError::new_err("index out of range"));
+    }
+    let (d, i) = py
+        .allow_threads(|| common::with_threads(threads, || knn::nearest_kept(nb, ks, inv, cs, ord, xk, x, radius, kk)))
+        .map_err(PyValueError::new_err)?;
+    Ok((
+        Array2::from_shape_vec((t, kk), d).expect("shape").into_pyarray(py),
+        Array2::from_shape_vec((t, kk), i).expect("shape").into_pyarray(py),
+    ))
+}
+
 /// Number of threads of rayon's global pool.
 #[pyfunction]
 fn num_threads() -> usize {
@@ -151,6 +229,9 @@ fn num_threads() -> usize {
 #[pymodule]
 fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scan_solve, m)?)?;
+    m.add_function(wrap_pyfunction!(unique_inverse, m)?)?;
+    m.add_function(wrap_pyfunction!(knn_weight_sums, m)?)?;
+    m.add_function(wrap_pyfunction!(knn_nearest, m)?)?;
     m.add_function(wrap_pyfunction!(num_threads, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())

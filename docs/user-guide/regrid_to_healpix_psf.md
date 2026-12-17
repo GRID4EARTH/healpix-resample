@@ -235,6 +235,16 @@ PSFResampler(
   reaches any kept cell, the constructor raises a `RuntimeError` instead of returning an empty
   operator.
 - **`verbose`**: prints CG progress and area-estimation diagnostics.
+- **`backend`** (default `"auto"`; forwarded to `KNeighborsResampler`): `"rust"` runs the
+  neighbour search (sorts, weight sums of the threshold stage, per-sample search) in the compiled
+  extension `healpix_resample._rust`, in parallel over `torch.get_num_threads()` threads; `"torch"`
+  keeps the torch code. `"auto"` picks Rust on CPU when the extension is installed (the wheels
+  ship it), torch otherwise and always on a GPU. On x86-64 both give the same cells, links,
+  distances and maps, bit for bit; on arm64 a cell whose weight sum sits exactly at the
+  `threshold` can be kept by one and not the other (last-bit rounding of `exp`). The Conjugate
+  Gradient is the same code with both. On a 250 000-sample patch at level 19
+  (`benchmarks/psf_benchmark.py`) the operator build is 2.6–2.8× faster and the whole resampling
+  1.8–2.0× on 4 threads, 1.5× on 16.
 
 ---
 
