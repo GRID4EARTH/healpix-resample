@@ -37,6 +37,14 @@
   extension is installed, a conjugate gradient preconditioned with the
   tridiagonal part of the system in path order, levels in parallel. Wheels
   for Linux, macOS and Windows are built in CI (#162).
+- Notebook `notebooks/scan_earthcare_cpr_atlid.ipynb`: EarthCARE CPR and ATLID
+  Level 1B curtains on HEALPix with `ScanResampler`, qualification plots
+  (histograms, KS test, along-track spectra), Zarr stores read back with
+  `xdggs`, Gridlook link. `notebooks/scan_earthcare_dryrun.py` runs it on
+  synthetic files; checked on a real frame (orbit 14004B): level one finer
+  than `"auto"` and `gap_factor=2.5` (CPR drops about one profile in 14).
+  `notebooks/serve_local_zarr.py` serves private stores on localhost so
+  Gridlook can show them without publishing them (#165).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
