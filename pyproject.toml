@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=80", "setuptools-scm>=8"]
+requires = ["setuptools>=80", "setuptools-scm>=8", "setuptools-rust>=1.10"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -46,6 +46,14 @@ include = [
     "healpix_resample",
     "healpix_resample.*",
 ]
+
+# Compiled kernels (Rust, rust/), as healpix_resample._rust. Optional: without a
+# Rust toolchain the build goes on without it and the torch code is used.
+[[tool.setuptools-rust.ext-modules]]
+target = "healpix_resample._rust"
+path = "rust/Cargo.toml"
+binding = "PyO3"
+optional = true
 
 [tool.pytest.ini_options]
 markers = [

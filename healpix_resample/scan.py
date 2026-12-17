@@ -34,6 +34,11 @@ from dataclasses import dataclass
 from typing import Optional
 
 import healpix_geo
+
+try:  # compiled kernels (Rust), optional
+    from healpix_resample import _rust
+except ImportError:  # pragma: no cover - depends on the build
+    _rust = None
 import numpy as np
 import scipy.sparse as sp
 import torch
@@ -152,6 +157,35 @@ def _as_numpy(x) -> np.ndarray:
     return np.asarray(x)
 
 
+_WARNED_NO_RUST = False
+
+
+def _resolve_backend(backend: str, device: torch.device) -> str:
+    global _WARNED_NO_RUST
+    if backend not in ("auto", "rust", "torch"):
+        raise ValueError("backend must be 'auto', 'rust' or 'torch'")
+    if backend == "rust":
+        if _rust is None:
+            raise ImportError("backend='rust' needs the compiled extension healpix_resample._rust")
+        if device.type != "cpu":
+            raise ValueError("backend='rust' runs on CPU; use backend='torch' with a GPU device")
+        return "rust"
+    if backend == "auto" and device.type == "cpu":
+        if _rust is not None:
+            return "rust"
+        if not _WARNED_NO_RUST:
+            import warnings
+
+            warnings.warn(
+                "healpix_resample._rust is not installed: ScanResampler uses the slower torch "
+                "solver on CPU (install a wheel, or build from source with a Rust toolchain)",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            _WARNED_NO_RUST = True
+    return "torch"
+
+
 class ScanResampler:
     """Resample along-track samples on the HEALPix cells crossed by the track.
 
@@ -185,7 +219,11 @@ class ScanResampler:
         Order of ``cell_ids``: first crossing along the path (default), or
         increasing cell id.
     device, dtype
-        Where and in which precision the solve runs (torch).
+        Where and in which precision the solve runs.
+    backend : {"auto", "rust", "torch"}
+        Solver. ``"rust"``: the compiled extension (CPU, multithreaded);
+        ``"torch"``: the torch reference (CPU or GPU). ``"auto"``: Rust on
+        CPU when the extension is installed, torch otherwise.
 
     Attributes
     ----------
@@ -216,6 +254,7 @@ class ScanResampler:
         order: str = "path",
         device: str = "cpu",
         dtype: torch.dtype = torch.float64,
+        backend: str = "auto",
     ):
         lon = _as_numpy(lon_deg).astype(np.float64).reshape(-1)
         lat = _as_numpy(lat_deg).astype(np.float64).reshape(-1)
@@ -228,6 +267,7 @@ class ScanResampler:
         self.ellipsoid = str(ellipsoid)
         self.device = torch.device(device)
         self.dtype = dtype
+        self.backend = _resolve_backend(backend, self.device)
 
         valid = np.isfinite(lon) & np.isfinite(lat)
         vidx = np.flatnonzero(valid)
@@ -323,6 +363,9 @@ class ScanResampler:
         rank[perm] = np.arange(perm.size)
         node_unknown = rank[inv]
         self.cell_ids = uniq[perm]
+        pp_u = np.empty(uniq.size, dtype=np.int64)
+        pp_u[np.argsort(first, kind="stable")] = np.arange(uniq.size)
+        self._path_pos = pp_u[perm]
         self.K = int(self.cell_ids.size)
 
         # --- 4. forward operator: two path nodes around each sample
@@ -426,6 +469,8 @@ class ScanResampler:
         iterations (B,) and relative residuals (B,). Each column stops on
         its own tolerance.
         """
+        if self.backend == "rust":
+            return self._solve_rust(s, w, lam, tol, max_iter)
         A, At = self._A, self._At
         sup = At @ w
         supported = sup > 0
@@ -476,6 +521,33 @@ class ScanResampler:
         rel = torch.where(bnorm > 0, torch.sqrt(rr) / torch.where(bnorm > 0, bnorm, torch.ones_like(bnorm)), torch.zeros_like(bnorm))
         x.add_(m_ref)
         return x, supported, niters, rel.cpu()
+
+    def _solve_rust(self, s, w, lam, tol, max_iter):
+        """:meth:`_solve` with the compiled extension: same system and same
+        stopping rule, conjugate gradients preconditioned with the
+        tridiagonal part of the system in path order (a few iterations)."""
+        if not hasattr(self, "_csr64"):
+            A = self.matrix
+            At = A.T.tocsr()
+            self._csr64 = tuple(
+                np.ascontiguousarray(x, dtype=t)
+                for m in (A, At)
+                for x, t in ((m.indptr, np.int64), (m.indices, np.int64), (m.data, np.float64))
+            )
+        tol = max(float(tol), 10.0 * torch.finfo(self.dtype).eps)
+        s64 = np.ascontiguousarray(s.numpy(), dtype=np.float64)
+        w64 = np.ascontiguousarray(w.numpy(), dtype=np.float64)
+        m, sup, niters, rel = _rust.scan_solve(
+            *self._csr64, self.N, self.K, self._path_pos, s64, w64, float(lam), tol, int(max_iter),
+            threads=torch.get_num_threads(),
+        )
+        # (B, K) from Rust; the (K, B) of the torch path is a transposed view
+        return (
+            torch.as_tensor(m, dtype=self.dtype).T,
+            torch.as_tensor(sup).T,
+            torch.as_tensor(niters),
+            torch.as_tensor(rel),
+        )
 
     def _fill_matrix(self, sup: np.ndarray):
         """Corner-fill operator for one support pattern ``sup`` (K,).

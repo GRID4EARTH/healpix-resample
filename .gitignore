@@ -57,3 +57,8 @@ tex/main_*.pdf
 
 # Real Sentinel-2 region patches: frozen inputs, distributed through Zenodo.
 notebooks/data/multi_patch_sentinel2/
+
+# Rust extension build outputs
+/rust/target/
+healpix_resample/_rust*.so
+healpix_resample/_rust*.pyd
