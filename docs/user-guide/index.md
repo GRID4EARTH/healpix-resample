@@ -12,6 +12,7 @@ All resamplers return a `ResampleResults` dataclass:
 | `cell_ids`           | `(K,)`             | HEALPix cell indices (nested scheme)             |
 | `cg_residual_norms`  | `(iters,)`         | CG convergence history *(PSFResampler only)*     |
 | `cg_niters`          | scalar             | Number of CG iterations *(PSFResampler only)*    |
+| `quality`, `residual` | like `cell_data`  | Per-cell quality bits and fit residual *(ScanResampler only)* |
 
 ## Key parameters (all resamplers)
 
@@ -121,6 +122,12 @@ Process one coarse HEALPix cell at a time for large-scale/global datasets.
 Resample HEALPix cell data onto a UTM raster through each resampler's `invert()`.
 :::
 
+:::{grid-item-card} ScanResampler
+:link: regrid_to_healpix_scan
+:link-type: doc
+Along-track data (altimeters, radar and lidar profiles, tracks): the cells crossed by the path, profiles, classes, quality bits.
+:::
+
 :::{grid-item-card} Mask-like / categorical data
 :link: regrid_to_healpix_mask
 :link-type: doc
@@ -140,5 +147,6 @@ regrid_to_healpix_psf
 regrid_to_healpix_overlap_conservative
 regrid_to_healpix_parent_cell_subsetting
 regrid_to_healpix_mask
+regrid_to_healpix_scan
 healpix_to_utm
 ```

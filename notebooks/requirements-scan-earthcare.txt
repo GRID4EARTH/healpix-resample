@@ -1,0 +1,10 @@
+# Extra packages of notebooks/scan_earthcare_cpr_atlid.ipynb, on top of
+# healpix-resample (pip install -r notebooks/requirements-scan-earthcare.txt)
+h5py
+fsspec
+s3fs
+xarray
+zarr
+xdggs
+matplotlib
+nbmake

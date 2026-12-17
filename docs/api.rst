@@ -18,6 +18,22 @@ Resamplers
    healpix_resample.ConservativeResampler
    healpix_resample.OverlapConservativeResampler
 
+Along-track data
+----------------
+
+:class:`~healpix_resample.ScanResampler` converts lines of samples (nadir
+altimeters, cloud radars and lidars, ship and aircraft tracks) to the HEALPix
+cells crossed by the track -- see the
+:doc:`user-guide/regrid_to_healpix_scan` page.
+
+.. autosummary::
+   :toctree: generated
+
+   healpix_resample.ScanResampler
+   healpix_resample.ScanCategoricalResults
+   healpix_resample.level_for_spacing
+   healpix_resample.scan.noise_from_differences
+
 Conservative remapping
 ----------------------
 
