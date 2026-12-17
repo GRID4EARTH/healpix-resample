@@ -9,6 +9,13 @@ from your own machine instead of publishing them:
 then open https://grid4earth.eu/gridlook-preview/#http://localhost:8765/<store>.zarr::varname=<var>.
 The server listens on 127.0.0.1 only, answers GET/HEAD, and sends the CORS and
 Private-Network-Access headers a public HTTPS page needs to read localhost.
+
+If Chrome refuses local network access to grid4earth.eu, serve a Gridlook build
+too (`npm ci && npm run build` in a Gridlook checkout), on another port:
+
+    python notebooks/serve_local_zarr.py /path/to/gridlook/dist 8766
+
+and open http://localhost:8766/index.html#http://localhost:8765/<store>.zarr::varname=<var>.
 """
 
 import functools
@@ -22,6 +29,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         self.send_header("Access-Control-Allow-Private-Network", "true")
+        # the notebook rewrites the stores: never let the browser reuse an old .zmetadata
+        self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
     def do_OPTIONS(self):
