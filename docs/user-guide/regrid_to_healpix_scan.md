@@ -8,6 +8,30 @@ across the track or leaves gaps along it. `ScanResampler` models the line itself
 returns form an unbroken chain along the path, and the map read back at the samples reproduces
 them.
 
+## What it does, concretely
+
+Take a cloud radar that gives one reflectivity profile every 500 m under the satellite, and a
+level-15 HEALPix grid (~200 m cells). `ScanResampler` gives back:
+
+| | |
+|---|---|
+| `cell_ids` | the cells the track crosses, in the order it crosses them (several per profile, since the cells are smaller than the spacing) |
+| `cell_data` | one value per cell, or one profile per cell `(L, K)` for a curtain of `L` heights |
+| `quality`, `residual` | per cell: whether it holds a sample or was filled from the line around it, whether a flagged sample was left out, whether the fit departs from a sample, whether it ends a run |
+
+Between two samples the cells are filled along the line (a piecewise-linear model along the
+track), never across it, and nothing is filled across a data gap: the track is split into runs at
+time gaps and position jumps. The result can be compared cell by cell with any other product on
+the same HEALPix grid (a model, an imager, another satellite), stored with xdggs and viewed in
+Gridlook.
+
+On the same samples and level, the 2-D resamplers treat the track as a cloud of points: on a
+synthetic 300 m track at level 16, `BilinearResampler` leaves a third of the crossed cells empty
+and gives values to cells the track does not cross. The tutorial {doc}`../tutorials/scan_along_track`
+shows this with figures, along with curtains, classes and quality flags.
+
+## Example
+
 ```python
 >>> import numpy as np
 >>> from healpix_resample import ScanResampler

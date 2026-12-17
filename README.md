@@ -26,6 +26,7 @@ definition and the Earth ellipsoid using the **WGS84** reference system.
 | `ConservativeResampler` | Direct binning, area-weighted sum | Exact flux/mass conservation |
 | `GroupByResampler` | Direct binning, configurable reduction (`mean`, `sum`, `prod`, `amax`, `amin`) | Aggregating many samples per cell |
 | `CellPointResampler` | Level-29 "cell-point" encoding | Exact point indexing, no interpolation |
+| `ScanResampler` | Piecewise-linear model along the track, damped least squares on the cells it crosses | Along-track data: altimeters, cloud radars and lidars (EarthCARE CPR/ATLID), ship and aircraft tracks; profiles and classes |
 
 `BilinearResampler`, `BicubicResampler`, and `PSFResampler` also support an optional `area=` +
 `conservative=True` mode that redistributes each sample's value across its cell footprint instead of
@@ -36,6 +37,36 @@ impose hard bounds inside the fit (e.g. `clip=(0.0, None)` for a non-negative fi
 negative values and overshoots the PSF deconvolution can produce at sharp edges.
 `healpix_resample.subset_for_parent_cell` lets you process one coarse HEALPix region at a time for
 datasets too large to load in full.
+
+### Along-track data: `ScanResampler`
+
+The resamplers above treat their input as a 2-D sampling (an image, a swath, scattered points).
+Many instruments instead measure **one sample after the other along a line**: a nadir altimeter,
+a cloud radar or a lidar (EarthCARE CPR and ATLID, CloudSat, CALIPSO), a ship or an aircraft. On a
+line, a 2-D resampler leaves the cells between samples empty and puts values in cells beside the
+track. `ScanResampler` models the line itself:
+
+- it returns the HEALPix cells **the track crosses, in the order it crosses them**, one value per
+  cell, or one vertical profile per cell for a radar/lidar curtain of shape `(N, L)`;
+- between two samples the cells are filled along the track, never across it, and the track is
+  split into runs at data gaps (`time=`) so nothing is interpolated across a gap;
+- reading the map back at the sample positions (`op.at_samples`) gives the samples again;
+- each cell gets a quality bit field (filled from the line, flagged sample left out, large
+  residual, end of run) and a fit residual; `resample_categorical` handles classes (cloud masks).
+
+```python
+from healpix_resample import ScanResampler
+
+op = ScanResampler(lon, lat, time=t)       # level="auto": cells a quarter to a half of the spacing
+res = op.resample(reflectivity)            # (N,) or (N, L) profiles -> (K,) or (L, K)
+res.cell_ids, res.cell_data, res.quality   # cells in track order, values, quality bits
+```
+
+The solve runs in a compiled Rust extension on CPU (included in the wheels), in PyTorch otherwise,
+and on the GPU with `device="cuda"`. See the
+[along-track tutorial](docs/tutorials/scan_along_track.md), the
+[user guide page](docs/user-guide/regrid_to_healpix_scan.md), and the EarthCARE CPR/ATLID notebook
+[`notebooks/scan_earthcare_cpr_atlid.ipynb`](notebooks/scan_earthcare_cpr_atlid.ipynb).
 
 Every resampler handles NaN-valued samples consistently (excluded from the computation rather than
 propagated) and accepts both NumPy arrays and PyTorch tensors, returning whichever type you passed in.
@@ -123,6 +154,8 @@ pixi run -e docs build-docs   # build the documentation locally (docs/_build)
 
 - Earth observation data remapping (e.g. Sentinel products)
 - Oceanographic or atmospheric gridding
+- Along-track satellite data (altimetry, cloud radar and lidar profiles) on the same grid as
+  imagers and models
 - Astronomical sky projections
 - Large-scale geospatial data harmonization
 

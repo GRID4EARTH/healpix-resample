@@ -10,6 +10,15 @@ lon/lat points (N)  →  sparse operator M  →  HEALPix cells (K)
 
 HEALPix is a standard equal-area pixelization of the sphere used in astrophysics, climatology and oceanography. The resolution is controlled by a **level parameter**: nside = 2**level, so level=10 gives ~12 million cells.
 
+Two families of input are covered:
+
+- **2-D samplings** (images, swaths, model grids, scattered points): nearest, bilinear, bicubic,
+  Clough-Tocher, PSF and conservative resamplers spread each sample over its neighbourhood of cells.
+- **Tracks** (nadir altimeters, cloud radars and lidars such as EarthCARE CPR and ATLID, ship and
+  aircraft routes): `ScanResampler` returns the cells the track crosses, in the order it crosses
+  them, one value or one vertical profile per cell, and gives the samples back when the map is read
+  at their positions. See {doc}`tutorials/scan_along_track`.
+
 ## Where to go next
 
 ::::{grid} 1 1 2 2
@@ -25,6 +34,12 @@ Start with a real Sentinel-2 scene from Zenodo and compare every resampler.
 :link: user-guide/index
 :link-type: doc
 In-depth explanation of each resampler and key parameters.
+:::
+
+:::{grid-item-card} Along-track data
+:link: tutorials/scan_along_track
+:link-type: doc
+Altimeter, radar and lidar tracks on HEALPix with `ScanResampler`: cells crossed, curtains, classes, quality.
 :::
 
 :::{grid-item-card} API Reference
