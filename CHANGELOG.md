@@ -45,6 +45,7 @@
   than `"auto"` and `gap_factor=2.5` (CPR drops about one profile in 14).
   `notebooks/serve_local_zarr.py` serves private stores on localhost so
   Gridlook can show them without publishing them (#165).
+- User guide page `Along-track data (ScanResampler)` and API entries (#166).
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and

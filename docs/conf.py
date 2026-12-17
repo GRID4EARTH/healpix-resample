@@ -101,6 +101,9 @@ nitpick_ignore_regex = [
     # same underlying pattern as the inherited-methods case above, just for
     # dataclass attributes.
     (r"py:obj", r"healpix_resample\.CategoricalResampleResults\.(cell_data|cell_ids|cg_residual_norms|cg_niters|n_clipped_low|n_clipped_high|sample_count|valid_weight_fraction|quality|residual)"),
+    (r"py:obj", r"healpix_resample\.ScanCategoricalResults\.(cell_data|cell_ids|cg_residual_norms|cg_niters|n_clipped_low|n_clipped_high|sample_count|valid_weight_fraction|quality|residual)"),
+    # ScanResampler's own methods, listed on its page without a page of their own
+    (r"py:(obj|meth)", r"(healpix_resample\.)?ScanResampler\.(at_samples|resample_categorical)"),
     # Same pattern for the members autosummary lists on the HEALPix -> UTM
     # classes (utm.py) and on CloughTocherResampler, which get no page of
     # their own.
@@ -118,6 +121,7 @@ nitpick_ignore_regex = [
 nitpick_ignore = [
     ("py:class", "array-like"),
     ("py:class", "shape (N,)"),
+    ("py:class", "scipy sparse CSR matrix"),
     # pyproj is an optional dependency (``healpix-resample[utm]``), not in
     # intersphinx_mapping
     ("py:class", "pyproj.CRS"),
