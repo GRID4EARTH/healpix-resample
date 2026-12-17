@@ -6,8 +6,10 @@
   and float tracks): the map holds only the HEALPix cells crossed by the
   track, each sample is the linear interpolation along the track of the two
   path cells around it, and the cells come from a damped, weighted fit
-  (conjugate gradients). `level="auto"`, runs cut at time gaps and jumps,
-  zero weights for flagged or NaN samples, optional Huber weights (#158).
+  (conjugate gradients). `level="auto"` (one level finer than the cell
+  matching the spacing), runs cut at time gaps (`gap_factor=2.5`: a single
+  dropped sample does not cut) and jumps, zero weights for flagged or NaN
+  samples, optional Huber weights (#158).
 - `ScanResampler.resample` takes profiles, `values` of shape `(N, L)` with
   weights of the same shape: one operator, one batched conjugate gradient,
   each level stopping on its own tolerance; `cell_data` is `(L, K)`. The
