@@ -39,15 +39,19 @@ True
 
 The level should give cells **clearly smaller than the sample spacing** (one or two levels finer
 than the spacing): the fit then reproduces the samples and fills the cells between them along the
-path. `level="auto"` takes the coarsest level whose cell is at most the median spacing. With cells
-larger than the spacing, each cell averages several samples (a damped least-squares fit) and
-small-scale signal is lost, as with any coarser grid.
+path. `level="auto"` takes one level finer than the coarsest level whose cell is at most the median
+spacing (`level_for_spacing(spacing) + 1`): cells of a quarter to a half of the spacing. On a real
+EarthCARE frame the coarser level gave the samples back to only ~1e-3 (relative rms), this one to
+3e-6–5e-5. With cells larger than the spacing, each cell averages several samples (a damped
+least-squares fit) and small-scale signal is lost, as with any coarser grid.
 
 ## The model in five steps
 
 1. **Runs.** The track is cut where the label of `runs` changes, where the time step exceeds
    `gap_factor` times the median step (`time=`), and where the position jumps by more than
-   `jump_factor` times the median spacing. Nothing is interpolated across a cut.
+   `jump_factor` times the median spacing. Nothing is interpolated across a cut. The default
+   `gap_factor=2.5` lets one dropped sample through (a step of twice the median, which EarthCARE
+   CPR does about once every 14 profiles) and cuts at two in a row.
 2. **Path.** Along each run, points are placed every cell/8 of along-track distance between
    consecutive samples (great-circle interpolation), plus the samples themselves.
 3. **Nodes and unknowns.** A stretch of path inside one cell is a node, placed at the mean
@@ -68,10 +72,10 @@ small-scale signal is lost, as with any coarser grid.
 
 | Parameter | Default | Description |
 |---|---|---|
-| `level` | `"auto"` | HEALPix level, or the coarsest level with cells at most the median spacing |
+| `level` | `"auto"` | HEALPix level, or one finer than the coarsest level with cells at most the median spacing |
 | `time` | `None` | Sample times, to cut runs at time gaps |
 | `runs` | `None` | Explicit run labels |
-| `gap_factor`, `jump_factor` | `1.5`, `5.0` | Run cuts (time, distance); `jump_factor` also bounds the corner fill |
+| `gap_factor`, `jump_factor` | `2.5`, `5.0` | Run cuts (time, distance); `jump_factor` also bounds the corner fill |
 | `nest`, `ellipsoid` | `True`, `"WGS84"` | Grid, as for the other resamplers |
 | `order` | `"path"` | Order of `cell_ids` |
 | `backend` | `"auto"` | `"rust"`, `"torch"` or `"auto"` (see below) |
