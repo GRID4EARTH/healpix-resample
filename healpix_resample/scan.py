@@ -41,7 +41,17 @@ import torch
 from healpix_resample.base import ResampleResults, T_Array
 from healpix_resample.psf_geometry import cell_size_m
 
-__all__ = ["ScanResampler", "ScanCategoricalResults", "level_for_spacing"]
+__all__ = [
+    "ScanResampler",
+    "ScanCategoricalResults",
+    "level_for_spacing",
+    "noise_from_differences",
+    "QUALITY_INTERPOLATED",
+    "QUALITY_FLAGGED_LEFT_OUT",
+    "QUALITY_LARGE_RESIDUAL",
+    "QUALITY_RUN_EDGE",
+    "QUALITY_NO_VALUE",
+]
 
 
 @dataclass(frozen=True)
@@ -65,6 +75,38 @@ EARTH_RADIUS_M = 6371008.8
 _RUN_GAP_M = 1.0e9
 _POINTS_PER_CELL = 8
 _HUBER_K = 1.345
+
+#: Quality bits of :meth:`ScanResampler.resample` (``ResampleResults.quality``).
+QUALITY_INTERPOLATED = 1  # no used sample in the cell: value from the path around it
+QUALITY_FLAGGED_LEFT_OUT = 2  # a sample of the cell was left out (weight 0 or NaN)
+QUALITY_LARGE_RESIDUAL = 4  # the map departs from a sample of the cell by > 5 noise
+QUALITY_RUN_EDGE = 8  # the cell is at the start or the end of a run
+QUALITY_NO_VALUE = 16  # the cell has no value (NaN)
+_LARGE_RESIDUAL_NOISES = 5.0
+
+
+def noise_from_differences(values, ok=None, run_id=None) -> np.ndarray:
+    """Robust noise of along-track samples from their first differences.
+
+    ``1.4826 * MAD(diff) / sqrt(2)`` over consecutive valid samples of the
+    same run, per column. ``values`` (N,) or (N, L); returns a float or (L,).
+    """
+    v = np.asarray(values, dtype=np.float64)
+    one = v.ndim == 1
+    v2 = v.reshape(v.shape[0], -1)
+    ok2 = np.isfinite(v2) if ok is None else (np.asarray(ok).reshape(v2.shape[0], -1) & np.isfinite(v2))
+    run = np.zeros(v2.shape[0], dtype=np.int64) if run_id is None else np.asarray(run_id)
+    out = np.full(v2.shape[1], np.nan)
+    for c in range(v2.shape[1]):
+        sel = np.flatnonzero(ok2[:, c] & (run >= 0))
+        if sel.size < 3:
+            continue
+        same = run[sel[1:]] == run[sel[:-1]]
+        d = np.diff(v2[sel, c])[same]
+        if d.size < 2:
+            continue
+        out[c] = 1.4826 * np.median(np.abs(d - np.median(d))) / math.sqrt(2.0)
+    return float(out[0]) if one else out
 
 
 def level_for_spacing(spacing_m: float, max_level: int = 29) -> int:
@@ -323,6 +365,23 @@ class ScanResampler:
         self.abscissa_m = np.full(self.N, np.nan)
         self.abscissa_m[vidx] = a
         self._vidx, self._g, self._vrun = vidx, g, vrun
+        # cell of each sample (a path cell: the samples are points of the path)
+        scell = np.asarray(
+            hp.lonlat_to_healpix(lon[vidx], lat[vidx], self.level, ellipsoid=self.ellipsoid)
+        ).astype(np.int64)
+        sorter = np.argsort(self.cell_ids)
+        pos = np.clip(np.searchsorted(self.cell_ids, scell, sorter=sorter), 0, self.K - 1)
+        sunk = sorter[pos]
+        found = self.cell_ids[sunk] == scell
+        self._sample_unknown = np.full(self.N, -1, dtype=np.int64)
+        self._sample_unknown[vidx[found]] = sunk[found]
+        self._S = sp.csr_matrix(
+            (np.ones(int(found.sum())), (sunk[found], vidx[found])), shape=(self.K, self.N)
+        )
+        # unknowns holding the first or the last node of a run
+        self._run_edge = np.zeros(self.K, dtype=bool)
+        self._run_edge[node_unknown[run_first]] = True
+        self._run_edge[node_unknown[run_last]] = True
         # longest along-track gap the corner fill bridges (and the distance
         # it extends the map past the last constrained cell of a run)
         spacing = self.spacing_m if np.isfinite(self.spacing_m) else cell_size_m(self.level)
@@ -502,6 +561,7 @@ class ScanResampler:
         tol: float = 1e-10,
         max_iter: int = 2000,
         robust_iter: int = 5,
+        noise=None,
     ) -> ResampleResults[T_Array]:
         """Fit the path cells to the samples.
 
@@ -523,6 +583,9 @@ class ScanResampler:
         tol, max_iter : conjugate-gradient stopping (relative residual,
             per column).
         robust_iter : number of reweighting passes with ``robust``.
+        noise : float or (L,) array, optional
+            Sample noise for the ``QUALITY_LARGE_RESIDUAL`` bit; default
+            :func:`noise_from_differences` of the used samples.
 
         Returns
         -------
@@ -531,6 +594,12 @@ class ScanResampler:
             ``cell_ids``. Path cells with no weighted sample are filled along
             the path (see :meth:`_fill_corners`) or NaN. ``cg_niters`` and
             ``cg_residual_norms`` give the last solve, per column.
+            ``quality`` (uint8, same shape as ``cell_data``) sums the bits
+            ``QUALITY_INTERPOLATED`` (1), ``QUALITY_FLAGGED_LEFT_OUT`` (2),
+            ``QUALITY_LARGE_RESIDUAL`` (4, map minus a sample of the cell
+            beyond 5 noise), ``QUALITY_RUN_EDGE`` (8) and
+            ``QUALITY_NO_VALUE`` (16). ``residual`` is the rms of map minus
+            samples over the used samples in each cell, NaN without any.
         """
         is_torch = isinstance(values, torch.Tensor)
         s = torch.as_tensor(_as_numpy(values), dtype=self.dtype).to(self.device)
@@ -550,6 +619,7 @@ class ScanResampler:
             if bool((w < 0).any()):
                 raise ValueError("weights must be non-negative")
             w = w.expand_as(s).clone()
+        w0 = w
         finite = torch.isfinite(s)
         w = torch.where(finite, w, torch.zeros_like(w))
         s = torch.where(finite, s, torch.zeros_like(s))
@@ -575,21 +645,68 @@ class ScanResampler:
 
         m_np = m.cpu().numpy()
         sup_np = supported.cpu().numpy()
-        out = self._fill_corners(m_np, sup_np).T  # (B, K)
+        out = self._fill_corners(m_np, sup_np)  # (K, B)
+        quality, residual = self._quality(
+            out, sup_np, s.cpu().numpy(), w0.cpu().numpy() if weights is not None else None,
+            finite.cpu().numpy(), noise,
+        )
+        out, quality, residual = out.T, quality.T, residual.T  # (B, K)
         self.supported = sup_np[:, 0] if one else sup_np.T
         if one:
-            out = out[0]
+            out, quality, residual = out[0], quality[0], residual[0]
 
         if is_torch:
             cell_data = torch.as_tensor(out, dtype=self.dtype, device=self.device)
             cell_ids = torch.as_tensor(self.cell_ids, device=self.device)
+            quality = torch.as_tensor(quality, device=self.device)
+            residual = torch.as_tensor(residual, dtype=self.dtype, device=self.device)
             niters, norms = niter, rel
         else:
             cell_data, cell_ids = out, self.cell_ids.copy()
             niters, norms = niter.numpy(), rel.numpy()
         return ResampleResults(
-            cell_data=cell_data, cell_ids=cell_ids, cg_residual_norms=norms, cg_niters=niters
+            cell_data=cell_data,
+            cell_ids=cell_ids,
+            cg_residual_norms=norms,
+            cg_niters=niters,
+            quality=quality,
+            residual=residual,
         )
+
+    def _quality(self, out, supported, s, w0, finite, noise):
+        """Quality bits and residual per cell, (K, B) each (see ``QUALITY_*``)."""
+        K, B = out.shape
+        if w0 is None:
+            used = finite
+        else:
+            used = finite & (np.broadcast_to(w0, finite.shape) > 0)
+        left_out = ~used
+        valid_pos = self._sample_unknown >= 0
+        left_out[~valid_pos] = False
+        # map at the samples; NaN cells only touch samples that are not used
+        with np.errstate(invalid="ignore"):
+            pred = self.matrix @ np.nan_to_num(out)
+        e = np.where(used, pred - s, 0.0)
+        S = self._S
+        n_used = S @ used.astype(np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            residual = np.sqrt((S @ (e * e)) / n_used)
+        residual[n_used == 0] = np.nan
+        if noise is None:
+            noise = noise_from_differences(np.where(used, s, np.nan), used, self.run_id)
+        noise = np.broadcast_to(np.asarray(noise, dtype=np.float64).reshape(-1), (B,))
+        su = self._sample_unknown
+        absmax = np.zeros((K, B))
+        rows = np.flatnonzero(valid_pos)
+        np.maximum.at(absmax, su[rows], np.abs(e[rows]))
+        q = np.zeros((K, B), dtype=np.uint8)
+        q[(n_used == 0) & np.isfinite(out)] |= QUALITY_INTERPOLATED
+        q[(S @ left_out.astype(np.float64)) > 0] |= QUALITY_FLAGGED_LEFT_OUT
+        with np.errstate(invalid="ignore"):
+            q[absmax > _LARGE_RESIDUAL_NOISES * noise[None, :]] |= QUALITY_LARGE_RESIDUAL
+        q[self._run_edge] |= QUALITY_RUN_EDGE
+        q[~np.isfinite(out)] |= QUALITY_NO_VALUE
+        return q, residual
 
     # ------------------------------------------------------------------
     def resample_categorical(
