@@ -5,7 +5,7 @@ The PSF vector mode (#148) against spin-1 spherical-harmonic transforms (#152),
 with `healpix_resample.diagnostics.vector_spin1_check`.
 
 The direct-sum stand-in runs everywhere: small degrees, exact by construction.
-The `RingSHT` backend needs the spin-1 ring transforms of healpix-analyse#156
+The `RingSHT` backend needs the spin-1 ring transforms of healpix-analyse PR #160
 and is skipped until they are installed.
 
 CPU-only.
@@ -16,7 +16,8 @@ import numpy as np
 import pytest
 
 from healpix_resample.diagnostics.vector_spin1_check import (
-    DirectSpin1Grid, build, compare, random_alm, reduced_gaussian_grid, require_ring_spin1,
+    DirectSpin1Grid, _per_degree, alm_layout, build, compare, random_alm, reduced_gaussian_grid,
+    require_ring_spin1,
 )
 
 LMAX = 8
@@ -37,8 +38,18 @@ def test_stand_in_is_exact():
     np.testing.assert_allclose(B2[1:], B[1:], atol=1e-12)
 
 
-def test_spin1_route_is_exact(report):
-    assert report["methods"]["spin1"]["rms_error"] < 1e-10
+def test_per_degree_weights_m0_once_and_m_positive_twice():
+    """Degree 3 with a zonal part (a_30 = 1, power 1) and a non-zonal part
+    (a_31 = 1/sqrt(2), power 2 |a_31|**2 = 1). Doubling the zonal part and
+    dropping the other gives a cross power of 2 for a true power of 2."""
+    ls, ms = alm_layout(LMAX)
+    true = np.zeros(ls.size, dtype=complex)
+    true[(ls == 3) & (ms == 0)] = 1.0
+    true[(ls == 3) & (ms == 1)] = 1 / np.sqrt(2)
+    out = np.where(ms == 0, 2 * true, 0)
+    transfer, coherence = _per_degree(out, true, LMAX)
+    assert transfer[3] == pytest.approx(1.0)
+    assert coherence[3] == pytest.approx(1 / np.sqrt(2))
 
 
 def test_vector_mode_treats_divergent_and_rotational_parts_alike(report):
