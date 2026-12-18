@@ -108,11 +108,11 @@ def require_ring_spin1():
     except ImportError as exc:
         raise ImportError(
             "the ring_sht backend needs healpix-analyse with RingSHT "
-            "(healpix-analyse PR #154)") from exc
+            "and its spin-1 transforms (healpix-analyse PR #160)") from exc
     if not (hasattr(RingSHT, "map2alm_spin") and hasattr(RingSHT, "alm2map_spin")):
         raise ImportError(
             "the installed healpix-analyse has no RingSHT.map2alm_spin / "
-            "alm2map_spin (spin-1 transforms on ring grids, healpix-analyse#156)")
+            "alm2map_spin (spin-1 transforms on ring grids, healpix-analyse PR #160)")
     return RingSHT
 
 
@@ -196,10 +196,14 @@ BACKENDS = {"ring_sht": RingSHTGrid, "direct": DirectSpin1Grid}
 # ── metrics ──────────────────────────────────────────────────────────────────
 
 def _per_degree(out, true, lmax):
-    ls, _ = alm_layout(lmax)
-    cross = np.bincount(ls, np.real(out * np.conj(true)), minlength=lmax + 1)
-    p_true = np.bincount(ls, np.abs(true) ** 2, minlength=lmax + 1)
-    p_out = np.bincount(ls, np.abs(out) ** 2, minlength=lmax + 1)
+    """Transfer function and coherence per degree. The coefficients are those
+    of real fields, stored for m >= 0 only: the power of degree l is
+    ``|a_l0|**2 + 2 * sum_{m>0} |a_lm|**2`` (and the same for the cross power)."""
+    ls, ms = alm_layout(lmax)
+    w = np.where(ms == 0, 1.0, 2.0)
+    cross = np.bincount(ls, w * np.real(out * np.conj(true)), minlength=lmax + 1)
+    p_true = np.bincount(ls, w * np.abs(true) ** 2, minlength=lmax + 1)
+    p_out = np.bincount(ls, w * np.abs(out) ** 2, minlength=lmax + 1)
     with np.errstate(invalid="ignore", divide="ignore"):
         transfer = cross / p_true
         coherence = cross / np.sqrt(p_true * p_out)
