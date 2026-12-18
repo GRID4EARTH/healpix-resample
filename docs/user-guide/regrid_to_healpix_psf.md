@@ -335,7 +335,9 @@ A sample where `u` or `v` is NaN is missing for both components, so `u`, `v` and
 `radial` are NaN in the same cells. `clip` and `conservative=True` are refused:
 bounds on components depend on the frame, and a component integral is not kept
 by the projection. `n_speed_above_input` counts, per field, the cells whose speed
-exceeds the largest input speed (a count, not a clip).
+exceeds the largest input speed (a count, not a clip). Its margin covers
+rounding, not fit error: it can be nonzero near the edges of the sample domain,
+where cells are extrapolated, even for a smooth field.
 
 On a polar cap at level 8 (tests/test_psf_vector.py), the error of the vector
 fit is about 1e-3 of the speed, the same as the scalar fit of one Cartesian

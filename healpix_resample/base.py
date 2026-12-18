@@ -151,6 +151,9 @@ class VectorResampleResults(Generic[T_Array]):
         Per batch row, number of returned cells whose speed exceeds the
         largest speed among the valid input samples (beyond rounding):
         the vector counterpart of ``n_clipped_high``, a count, not a clip.
+        The margin covers rounding, not fit error: near the edges of the
+        sample domain, where cells are extrapolated, the count can be
+        nonzero even for a smooth field.
     cg_residual_norms : numpy.ndarray or torch.Tensor or None
         As in :class:`ResampleResults`, for the ``3 * B`` component rows of
         the solve (rows ``3 b``, ``3 b + 1``, ``3 b + 2`` are the x, y, z

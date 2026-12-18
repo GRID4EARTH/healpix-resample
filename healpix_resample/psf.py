@@ -1727,8 +1727,8 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         lon/lat grids; HEALPix has no cell centre at a pole.
 
         The fit is equivariant under a rotation of the field, up to the
-        solver tolerance (the three rows share the stopping test of the
-        Conjugate Gradient).
+        solver tolerance: the three component rows are solved in one batch,
+        with the stopping rule of :func:`conjugate_gradient`.
 
         Args:
             u, v: eastward and northward components, ``(B, N)`` or ``(N,)``,
@@ -1738,7 +1738,10 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 then masks the same cells in ``u``, ``v`` and ``radial``.
             clip: not supported (must be ``None``). Box bounds on components
                 depend on the frame; bound the speed afterwards if needed,
-                ``n_speed_above_input`` counts the cells concerned.
+                ``n_speed_above_input`` counts the cells concerned. It can
+                be nonzero near the edges of the sample domain even for a
+                smooth field: those cells are extrapolated, and its margin
+                covers rounding, not fit error.
             conservative: not supported (must be ``False``). A per-component
                 integral is not conserved by the projection on the tangent
                 plane.
