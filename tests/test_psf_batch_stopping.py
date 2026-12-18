@@ -125,3 +125,18 @@ def test_converged_rows_do_not_move():
     x, info = conjugate_gradient(A, b, max_iter=50, tol=1e-10, verbose=False)
     np.testing.assert_allclose(x[0].numpy(), [1.0, 0, 0, 0], atol=1e-12)
     np.testing.assert_allclose(x[1].numpy(), (1.0 / d).numpy(), rtol=1e-9)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_zero_row_with_a_warm_start_goes_to_zero(batch):
+    # a zero right-hand side has the solution 0, whatever x0 is
+    from healpix_resample.psf import conjugate_gradient
+
+    d = torch.tensor([1.0, 2.0, 3.0, 50.0], dtype=torch.float64)
+    b = torch.stack([torch.zeros(4, dtype=torch.float64), torch.ones(4, dtype=torch.float64)])[:batch]
+    x, _ = conjugate_gradient(
+        lambda v: v * d, b, x0=torch.ones_like(b), max_iter=50, tol=1e-10, verbose=False
+    )
+    np.testing.assert_allclose(x[0].numpy(), 0.0, atol=1e-12)
+    if batch == 2:
+        np.testing.assert_allclose(x[1].numpy(), (1.0 / d).numpy(), rtol=1e-10)

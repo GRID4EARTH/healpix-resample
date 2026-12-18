@@ -156,6 +156,12 @@ def conjugate_gradient(
         x = torch.zeros_like(b)
     else:
         x = x0.clone()
+        # A is SPD, so a row whose right-hand side is zero has the solution 0:
+        # set it now, whatever the warm start, and that row is then converged
+        # with a zero residual.
+        zero_rhs = torch.sum(b * b, dim=-1) == 0
+        if bool(zero_rhs.any()):
+            x[zero_rhs] = 0
 
     r = b - A_mv(x)          # residual
     z = r if preconditioner is None else r * preconditioner
