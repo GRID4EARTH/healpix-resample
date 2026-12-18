@@ -1816,9 +1816,10 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
 
         if x0 is not None:
             x0 = torch.as_tensor(x0).to(self.device, dtype=self.dtype).reshape(3 * B, -1)
+        for name, lam_x in (("lam_div", lam_div), ("lam_curl", lam_curl)):
+            if not (math.isfinite(float(lam_x)) and float(lam_x) >= 0):   # NaN fails both
+                raise ValueError(f"lam_div and lam_curl must be finite numbers >= 0, got {name}={lam_x!r}")
         penalised = float(lam_div) != 0 or float(lam_curl) != 0
-        if float(lam_div) < 0 or float(lam_curl) < 0:
-            raise ValueError("lam_div and lam_curl must be >= 0")
         if not penalised and divcurl is not None:
             raise ValueError("divcurl is used only with lam_div > 0 or lam_curl > 0")
         kwargs = dict(resample_kwargs, x0=x0)
@@ -1890,11 +1891,13 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             if tuple(m.shape) != (K, 2 * K):
                 raise ValueError(f"the {name} matrix must have shape ({K}, {2 * K}), got {tuple(m.shape)}")
             mats.append(m)
-        # cells with every neighbour among the solved cells
-        ids = cell_ids.detach().cpu().numpy().astype(np.int64)
-        scheme = healpix_geo.nested if self.nest else healpix_geo.ring
-        nb = np.asarray(scheme.neighbours(ids.astype(np.uint64), self.level))
-        interior = np.all((nb < 0) | np.isin(nb, ids), axis=1)
+        # cells with every neighbour among the solved cells, compared in the
+        # NESTED scheme: healpix_geo.ring.neighbours returns NESTED ids
+        ids = cell_ids.detach().cpu().numpy().astype(np.uint64)
+        if not self.nest:
+            ids = np.asarray(healpix_geo.ring.to_nested(ids, self.level)).astype(np.uint64)
+        nb = np.asarray(healpix_geo.nested.neighbours(ids, self.level))
+        interior = np.all((nb < 0) | np.isin(nb, ids.astype(np.int64)), axis=1)
         interior = torch.as_tensor(interior, device=self.device)
         cell = math.sqrt(4 * math.pi / (12 * 4 ** self.level))   # angular size of a cell
         parts, weights = [], []
@@ -1915,17 +1918,33 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                                       size=(2 * K, K * len(parts))).coalesce().to_sparse_csr()
         return Q, Q_t, torch.cat(weights), interior
 
+    _PENALISED_KWARGS = ("lam", "max_iter", "tol", "min_valid_weight")
+
     def _penalised_vector_fit(self, rows, B: int, lam_div: float, lam_curl: float, divcurl,
-                              *, lam: float = 0.0, max_iter: int = 200, tol: float = 1e-6,
-                              min_valid_weight: float = 0.0, x0=None, **unsupported):
+                              *, x0=None, **kwargs):
         """The fit of the three Cartesian components of ``B`` fields with the
         divergence / curl penalty (#149). The penalty couples the three
         components of a field, so each field is one Conjugate Gradient row of
-        length ``3 K`` (in the Dx inner product, repeated per component)."""
+        length ``3 K`` (in the Dx inner product, repeated per component).
+        ``lam``, ``max_iter``, ``tol`` and ``min_valid_weight`` default to
+        ``resample``'s defaults (read from its signature), and ``tol`` gets
+        the same precision-aware floor as ``resample``'s default."""
+        unsupported = set(kwargs) - set(self._PENALISED_KWARGS)
         if unsupported:
             raise ValueError(
                 "with lam_div / lam_curl, resample_vector accepts only lam, max_iter, tol "
                 f"and min_valid_weight; got {sorted(unsupported)}")
+        opts = dict(_resample_defaults(), **kwargs)
+        lam, max_iter, tol, min_valid_weight = (opts[k] for k in self._PENALISED_KWARGS)
+        if (isinstance(min_valid_weight, bool) or not isinstance(min_valid_weight, numbers.Real)
+                or not 0.0 <= float(min_valid_weight) <= 1.0):
+            raise ValueError(f"min_valid_weight must be a number in [0, 1], got {min_valid_weight!r}.")
+        solve_tol = tol
+        if opts["precision_aware"]:
+            if (isinstance(tol, bool) or not isinstance(tol, numbers.Real)
+                    or not math.isfinite(float(tol)) or tol < 0):
+                raise ValueError("precision-aware tolerance must be finite and nonnegative")
+            solve_tol = max(float(tol), 10 * torch.finfo(self.dtype).eps)
         K, N = self.K, self.N
         Q, Q_t, qw, _ = self._divcurl_penalty(lam_div, lam_curl, divcurl)
         frames = self._cell_frames(self.cell_ids)[:2]                     # (2, 3, K): east, north
@@ -1983,17 +2002,17 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         xr = x_ref.reshape(-1, 3 * K)
         b = M_((y0 - MT_(x_ref)) * mask).reshape(-1, 3 * K) - penalty(xr)
         x0 = None if x0 is None else x0.to(torch.float64).reshape(-1, 3 * K)
-        delta, info = conjugate_gradient(A_mv, b, x0=x0, max_iter=max_iter, tol=tol,
+        delta, info = conjugate_gradient(A_mv, b, x0=x0, max_iter=max_iter, tol=solve_tol,
                                          verbose=self.verbose, weight=w3)
         h = (xr + delta).reshape(-1, K)
         h = torch.where(low, torch.full_like(h, float("nan")), h)
         h = torch.where(valid.any(dim=1, keepdim=True), h, torch.full_like(h, float("nan")))
         r = b - A_mv(delta)
         rel = torch.sqrt((r * r) @ w3) / torch.sqrt((b * b) @ w3).clamp_min(torch.finfo(torch.float64).tiny)
-        bad = torch.nonzero(rel > 10 * tol).reshape(-1).tolist()
+        bad = torch.nonzero(rel > 10 * solve_tol).reshape(-1).tolist()
         if bad:
             warnings.warn(
-                f"penalised vector fit: fields {bad} did not reach tol={tol} in "
+                f"penalised vector fit: fields {bad} did not reach tol={solve_tol} in "
                 f"{int(info['niters'])} iterations (relative residual {float(rel.max()):.2e})",
                 PSFConvergenceWarning, stacklevel=3)
         from types import SimpleNamespace
@@ -2007,6 +2026,14 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         (same requirements on the operator and on ``out_cell_ids``). Cells
         absent from the solved domain are NaN in ``u``, ``v`` and ``radial``."""
         return self.resample_vector(u, v, _out_cell_ids=out_cell_ids, **kwargs)
+
+
+def _resample_defaults() -> Dict[str, Any]:
+    """Defaults of ``PSFResampler.resample``, so that the penalised vector fit
+    (#149) cannot drift from them."""
+    import inspect
+    return {name: p.default for name, p in inspect.signature(PSFResampler.resample).parameters.items()
+            if p.default is not inspect.Parameter.empty}
 
 
 def _healpix_analyse_divcurl(op: "PSFResampler", cell_ids: torch.Tensor):
