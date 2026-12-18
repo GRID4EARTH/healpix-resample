@@ -174,23 +174,115 @@ def test_penalised_fit_is_linear(setup):
     np.testing.assert_allclose(rab.v, ra.v + 2 * rb.v, atol=1e-7)
 
 
-def test_penalty_operator_is_self_adjoint_in_the_cell_weights(setup):
-    """The penalised normal operator must be self-adjoint in the Dx inner
-    product for the Conjugate Gradient: <a, A b>_Dx == <A a, b>_Dx."""
-    op, dc, _, _ = setup
-    Q, Q_t, qw, _ = op._divcurl_penalty(0.7, 0.3, dc)
-    np.testing.assert_allclose(Q.to_dense().T.numpy(), Q_t.to_dense().numpy())
-    K = op.K
-    frames = op._cell_frames(op.cell_ids)[:2].numpy()
+def test_penalised_fit_solves_the_stated_normal_equations():
+    """The solver against a dense solve, built here independently of it, of
+    the equations the docstring states: per field, with h the three Cartesian
+    components (3K), x_ref the kernel average of the valid samples and P the
+    projection on (u, v),
+        (F + lam I + Dx^-1 P^T G P) h = M^T (mask y) + lam x_ref,
+    F = M^T diag(mask) MT^T per component, and G = sum over div and curl of
+    lam_x s^2 Mx^T diag(w) Mx on the rows of the interior cells whose stencil
+    avoids the masked cells. Small cap at level 6, half of it masked."""
+    level, lam, lam_div, lam_curl = 6, 0.03, 3.0, 2.0
+    lon, lat = _cap_grid(lat0=82.0, dlat=0.3)
+    op = PSFResampler(lon, lat, level=level, ellipsoid="sphere", dtype=torch.float64, verbose=False)
+    ids = op.cell_ids.numpy().astype(np.uint64)
+    K, N = op.K, op.N
+    D, C = stand_in_divcurl(ids, level)
+    clon, clat = (np.asarray(a) for a in hgn.healpix_to_lonlat(ids, level))
+    _, _, xs = _frames(lon, lat)
+    us, vs = _en(np.cross([0.2, -0.4, 1.0], xs) + 0.3 * np.cos(3 * np.radians(lon))[:, None] * xs[:, [1, 2, 0]], lon, lat)
+    land = _coast(lon, lat)
+    us, vs = np.where(land, np.nan, us), np.where(land, np.nan, vs)
+    res = op.resample_vector(us, vs, lam=lam, lam_div=lam_div, lam_curl=lam_curl,
+                             divcurl=(D, C), tol=1e-13, max_iter=5000)
+
+    # dense, from the definitions
+    M, MT = op.M.to_dense().numpy(), op.MT.to_dense().numpy()          # (N, K), (K, N)
+    e, n, _ = _frames(clon, clat)
+    es, ns, _ = _frames(lon, lat)
+    valid = ~land
+    y = np.where(valid[:, None], us[:, None] * es + vs[:, None] * ns, 0.0)   # (N, 3)
+    mask = valid.astype(float)
+    share = (mask @ M) / (np.ones(N) @ M)
+    x_ref = (y.T @ M) / np.where(share > 0, share, 1.0)                # (3, K)
+    low = (share <= 0) | (share < 0.5 - 1e-12)                         # resample's default
+    w = op.cell_weight.numpy()
+    nb = np.asarray(hgn.neighbours(ids, level))
+    interior = np.all((nb < 0) | np.isin(nb, ids.astype(np.int64)), axis=1)
     P = np.zeros((2 * K, 3 * K))
     for c in range(3):
-        P[:K, c * K:(c + 1) * K] = np.diag(frames[0, c])
-        P[K:, c * K:(c + 1) * K] = np.diag(frames[1, c])
-    Qd = Q.to_dense().numpy()
-    w3 = np.tile(op.cell_weight.numpy(), 3)
-    A = (P.T @ Qd.T @ np.diag(qw.numpy()) @ Qd @ P) / w3[:, None]     # Dx^-1 P^T Q^T W Q P
-    S = np.diag(w3) @ A
-    np.testing.assert_allclose(S, S.T, atol=1e-10 * np.abs(S).max())
+        P[:K, c * K:(c + 1) * K] = np.diag(e[:, c])
+        P[K:, c * K:(c + 1) * K] = np.diag(n[:, c])
+    s2 = 4 * np.pi / (12 * 4 ** level)
+    G = np.zeros((2 * K, 2 * K))
+    for lam_x, m in ((lam_div, D), (lam_curl, C)):
+        md = m.to_dense().numpy()
+        touches = (np.abs(md) @ np.concatenate([low, low]).astype(float)) > 0
+        keep = interior & ~touches
+        G += lam_x * s2 * md.T @ np.diag(w * keep) @ md
+    F = M.T @ np.diag(mask) @ MT.T
+    A = np.kron(np.eye(3), F) + lam * np.eye(3 * K) + (P.T @ G @ P) / np.tile(w, 3)[:, None]
+    rhs = (M.T @ (mask[:, None] * y)).T.reshape(-1) + lam * x_ref.reshape(-1)
+    h = np.linalg.solve(A, rhs).reshape(3, K)
+    u_ref = np.where(low, np.nan, (h * e.T).sum(0))
+    v_ref = np.where(low, np.nan, (h * n.T).sum(0))
+    assert low.any() and (~low).sum() > 50
+    np.testing.assert_array_equal(np.isnan(res.u), np.isnan(u_ref))
+    scale = np.nanmax(np.hypot(u_ref, v_ref))
+    np.testing.assert_allclose(res.u, u_ref, atol=1e-9 * scale, equal_nan=True)
+    np.testing.assert_allclose(res.v, v_ref, atol=1e-9 * scale, equal_nan=True)
+
+
+def test_ring_and_nested_operators_penalise_the_same_cells():
+    """healpix_geo.ring.neighbours returns NESTED ids: the interior test must
+    not compare them with RING cell ids (the penalty was silently off)."""
+    import healpix_geo.ring as hgr
+
+    lon, lat = _cap_grid()
+    kw = dict(level=LEVEL, ellipsoid="sphere", dtype=torch.float64, verbose=False)
+    op_n = PSFResampler(lon, lat, nest=True, **kw)
+    op_r = PSFResampler(lon, lat, nest=False, **kw)
+    ring_ids = op_r.cell_ids.numpy().astype(np.uint64)
+    as_nested = np.asarray(hgr.to_nested(ring_ids, LEVEL)).astype(np.int64)
+    order = np.argsort(as_nested)                     # RING order -> sorted NESTED ids
+    assert np.array_equal(as_nested[order], op_n.cell_ids.numpy())
+    dc_n = stand_in_divcurl(op_n.cell_ids.numpy(), LEVEL)
+    dc_r = stand_in_divcurl(as_nested, LEVEL)         # rows in op_r.cell_ids order
+    inner_n, inner_r = _interior(op_n), _interior(op_r)
+    assert inner_n.sum() > 1000
+    assert inner_r.sum() == inner_n.sum()
+    assert np.array_equal(inner_r[order], inner_n)
+
+    _, _, xs = _frames(lon, lat)
+    us, vs = _en(np.cross([0.3, -0.2, 1.0], xs), lon, lat)
+    land = _coast(lon, lat)
+    us, vs = np.where(land, np.nan, us), np.where(land, np.nan, vs)
+    fit = dict(lam=0.03, lam_div=10.0, lam_curl=5.0, tol=1e-11, max_iter=3000)
+    rn = op_n.resample_vector(us, vs, divcurl=dc_n, **fit)
+    rr = op_r.resample_vector(us, vs, divcurl=dc_r, **fit)
+    np.testing.assert_allclose(rr.u[order], rn.u, atol=1e-8, equal_nan=True)
+    np.testing.assert_allclose(rr.v[order], rn.v, atol=1e-8, equal_nan=True)
+    # and the penalty is on: the result differs from the plain fit
+    plain = op_r.resample_vector(us, vs, lam=0.03, tol=1e-11, max_iter=3000)
+    assert np.nanmax(np.abs(plain.u - rr.u)) > 1e-4
+
+
+def test_negligible_penalty_keeps_resample_defaults(setup):
+    """A negligible penalty must not change the NaN mask or the solve: the
+    penalised path takes resample's defaults (min_valid_weight=0.5, tol,
+    max_iter)."""
+    op, dc, (lon, lat), _ = setup
+    _, _, xs = _frames(lon, lat)
+    us, vs = _en(np.cross([0.3, -0.2, 1.0], xs), lon, lat)
+    land = _coast(lon, lat)
+    us, vs = np.where(land, np.nan, us), np.where(land, np.nan, vs)
+    plain = op.resample_vector(us, vs, lam=0.03)
+    pen = op.resample_vector(us, vs, lam=0.03, lam_div=1e-12, divcurl=dc)
+    assert np.isnan(plain.u).sum() > 0
+    np.testing.assert_array_equal(np.isnan(pen.u), np.isnan(plain.u))
+    np.testing.assert_allclose(pen.u, plain.u, atol=1e-6, equal_nan=True)
+    np.testing.assert_allclose(pen.v, plain.v, atol=1e-6, equal_nan=True)
 
 
 def test_batch_matches_single_fields(setup):
@@ -207,8 +299,10 @@ def test_batch_matches_single_fields(setup):
 def test_refusals(setup):
     op, dc, (lon, lat), _ = setup
     u = v = np.zeros(op.N)
-    with pytest.raises(ValueError, match=">= 0"):
-        op.resample_vector(u, v, lam_div=-1.0, divcurl=dc)
+    for bad in (dict(lam_div=-1.0), dict(lam_curl=-1.0), dict(lam_div=float("nan")),
+                dict(lam_curl=float("nan")), dict(lam_div=float("inf"))):
+        with pytest.raises(ValueError, match=">= 0"):
+            op.resample_vector(u, v, divcurl=dc, **bad)
     with pytest.raises(ValueError, match="accepts only"):
         op.resample_vector(u, v, lam_div=1.0, divcurl=dc, jacobi=True)
     with pytest.raises(NotImplementedError):
