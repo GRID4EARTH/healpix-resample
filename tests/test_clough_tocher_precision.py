@@ -28,3 +28,15 @@ def test_thin_triangle_recovers_known_weights_and_affine_value(dtype, height, re
     expected_value = 3 + 2 * query[0] - query[1]
     torch.testing.assert_close(actual @ values, expected_value, rtol=0,
                                atol=32 * torch.finfo(dtype).eps)
+
+
+def test_collinear_triangle_gives_finite_weights():
+    # Exactly collinear in float32: the signed area is 0. The weights fall
+    # back to linear interpolation along the longest edge (0,0)-(2,2).
+    vertices = torch.tensor([[0., 0.], [1., 1.], [2., 2.]], dtype=torch.float32)
+    query = torch.tensor([.5, .6], dtype=torch.float32)
+    actual = _barycentric_2d(query[0:1], query[1:2],
+                             vertices[0:1], vertices[1:2], vertices[2:3])[0]
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual.sum(), torch.tensor(1.), rtol=0, atol=1e-6)
+    torch.testing.assert_close(actual, torch.tensor([.725, 0., .275]), rtol=0, atol=1e-6)

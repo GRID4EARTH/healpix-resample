@@ -330,26 +330,55 @@ def _barycentric_2d(px: torch.Tensor, py: torch.Tensor, A: torch.Tensor, B: torc
 
     Torch tensors throughout (GPU-capable). P = u*A + v*B + w*C,
     u + v + w = 1. Standard 2x2-solve formula (e.g. Ericson, "Real-Time
-    Collision Detection"); well-defined (up to the `denom` floor below) for
-    any non-degenerate triangle, including for points outside it (u/v/w can
+    Collision Detection"); well-defined for any
+    non-degenerate triangle, including for points outside it (u/v/w can
     go negative -- the Clough-Tocher patch is a polynomial, well-defined
     there too, which is exactly what's wanted at a shared-edge continuity
     check evaluated "from both sides").
+
+    Degenerate triangles: when the signed determinant is at most
+    ``4 * eps`` times the largest squared edge length (``eps`` of the
+    working dtype), the triangle is collinear to rounding and its
+    barycentric coordinates are meaningless (they would be ~1/eps or
+    infinite). The point is then projected on the longest edge and
+    interpolated linearly along it, with the projection clamped to the
+    edge: weights ``(1 - t, t)`` on its two ends and 0 on the third vertex.
+    The weights are finite, in [0, 1] and sum to 1; they vary continuously
+    with the point within a degenerate triangle (not across the threshold).
     """
-    tiny = torch.finfo(px.dtype).tiny
+    finfo = torch.finfo(px.dtype)
+    p = torch.stack([px, py], dim=-1)
     v0 = B - A
     v1 = C - A
-    v2 = torch.stack([px, py], dim=-1) - A
+    v2 = p - A
     # Solve the 2-D system directly with signed areas. The Gram determinant
     # subtracts squared edge products, squaring the condition number and
     # losing representable thin triangles to cancellation (notably float32).
     denom = v0[..., 0] * v1[..., 1] - v0[..., 1] * v1[..., 0]
-    floor = torch.where(denom < 0, -torch.full_like(denom, tiny), torch.full_like(denom, tiny))
-    denom_safe = torch.where(denom.abs() < tiny, floor, denom)
+    l01 = (v0 * v0).sum(dim=-1)
+    l02 = (v1 * v1).sum(dim=-1)
+    l12 = ((C - B) * (C - B)).sum(dim=-1)
+    lmax = torch.maximum(torch.maximum(l01, l02), l12)
+    degenerate = ~(denom.abs() > 4 * finfo.eps * lmax)   # also catches lmax == 0 and NaN
+    denom_safe = torch.where(degenerate, torch.ones_like(denom), denom)
     v = (v2[..., 0] * v1[..., 1] - v2[..., 1] * v1[..., 0]) / denom_safe
     w = (v0[..., 0] * v2[..., 1] - v0[..., 1] * v2[..., 0]) / denom_safe
     u = 1.0 - v - w
-    return torch.stack([u, v, w], dim=-1)
+    bary = torch.stack([u, v, w], dim=-1)
+
+    # Fallback: linear interpolation along the longest edge.
+    def along(P0, P1, length2):
+        t = ((p - P0) * (P1 - P0)).sum(dim=-1) / torch.clamp(length2, min=finfo.tiny)
+        return torch.clamp(t, 0.0, 1.0)
+
+    t01, t02, t12 = along(A, B, l01), along(A, C, l02), along(B, C, l12)
+    zero = torch.zeros_like(t01)
+    w01 = torch.stack([1.0 - t01, t01, zero], dim=-1)
+    w02 = torch.stack([1.0 - t02, zero, t02], dim=-1)
+    w12 = torch.stack([zero, 1.0 - t12, t12], dim=-1)
+    fallback = torch.where(((l02 >= l01) & (l02 >= l12))[..., None], w02,
+                           torch.where((l12 > l01)[..., None], w12, w01))
+    return torch.where(degenerate[..., None], fallback, bary)
 
 
 # ─────────────────────────────────────────────────────────────────────────
