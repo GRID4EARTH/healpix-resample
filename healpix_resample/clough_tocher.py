@@ -125,6 +125,7 @@ from typing import Optional, Union
 from healpix_resample._bounds import _clip_bounds
 from healpix_resample._regional_ct import (
     RegionalCT, InsufficientHaloWarning as InsufficientHaloWarning, report_halo,
+    DIAGNOSTIC_ARRAYS,
 )
 from healpix_resample._api import constructor_aliases
 
@@ -727,9 +728,15 @@ class CloughTocherResampler:
         Chart core angular radius is twice its equivalent-area resolution.
     halo_resolutions : float
         Data halo beyond each chart core in output HEALPix resolutions,
-        default 2.0. No automatic expansion. InsufficientHaloWarning reports
-        uncovered queries and incomplete geometric support. Requested output
-        IDs are retained, with uncovered values returned as NaN. Inspect
+        default 2.0. The halo used for support diagnostics is, per output
+        cell, max(this halo, local source spacing), so upsampling a complete
+        source is not flagged. A cell is halo supported when a chart that
+        contributes weight to it holds source data all around it within that
+        halo, and its nearest sample lies within it. No automatic expansion.
+        InsufficientHaloWarning reports uncovered queries and incomplete
+        geometric support. Explicitly requested output IDs are retained, with
+        uncovered values returned as NaN; with ``out_cell_ids=None``, only
+        covered candidate cells are kept, as in the default mode. Inspect
         regional_diagnostics for per-output coverage and halo support.
 
     The single-chart geometry attributes below apply to the default mode.
@@ -832,10 +839,27 @@ class CloughTocherResampler:
                 raise ValueError("Regional CT needs nonempty, valid output cell IDs")
             hp = healpix_geo.nested if self.nest else healpix_geo.ring
             lo, la = hp.healpix_to_lonlat(ids.astype(np.uint64), self.level, ellipsoid=self.ellipsoid)
-            self._regional_cell_lon, self._regional_cell_lat = np.asarray(lo), np.asarray(la)
+            lo, la = np.asarray(lo), np.asarray(la)
+            M, diagnostics = self._regional_model.matrix(lo, la)
+            if out_cell_ids is None:
+                # Automatic candidates follow the default mode's coverage:
+                # only explicitly requested IDs are retained when uncovered.
+                keep = np.flatnonzero(diagnostics["covered"])
+                if not len(keep):
+                    raise RuntimeError(
+                        "CloughTocherResampler: no candidate HEALPix cell is covered "
+                        "by the regional charts -- Clough-Tocher does not extrapolate."
+                    )
+                if len(keep) < len(ids):
+                    ids, lo, la = ids[keep], lo[keep], la[keep]
+                    M = M.to_sparse_coo().index_select(
+                        1, torch.as_tensor(keep, device=self.device)).coalesce().to_sparse_csr()
+                    for key in DIAGNOSTIC_ARRAYS:
+                        diagnostics[key] = diagnostics[key][keep]
+            self._regional_cell_lon, self._regional_cell_lat = lo, la
             self.cell_ids = torch.as_tensor(ids, dtype=torch.long, device=self.device)
             self.K = len(ids)
-            self.M, self.regional_diagnostics = self._regional_model.matrix(lo, la)
+            self.M, self.regional_diagnostics = M, diagnostics
             self._regional_covered = torch.as_tensor(self.regional_diagnostics["covered"], device=self.device)
             report_halo(self.regional_diagnostics, "forward")
             return

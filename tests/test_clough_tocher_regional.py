@@ -206,11 +206,124 @@ def test_halo_support_is_geometric_and_does_not_claim_to_fill_holes(samples):
     np.testing.assert_allclose(result, 1., atol=1e-12)
 
 
-def test_explicit_disabled_mode_is_legacy():
+# Produced by the default (single-chart) mode at commit d84bd45, before the
+# regional code path existed; the default mode must keep reproducing it.
+LEGACY_IDS = [716457, 716458, 716459, 716460, 716461, 716462, 716463, 716472, 716473,
+              716474, 716475, 716476, 716477, 716478, 716479, 716520, 3530069, 3530070,
+              3530071, 3530076, 3530077, 3530078, 3530079, 3530100, 3530101, 3530102,
+              3530103, 3530108, 3530109, 3530110, 3530111, 3530196]
+LEGACY_VALUES = [
+    0.573957997908908, 0.234316774780814, 0.291249664296101, 0.721851056006533,
+    0.82617626086779, 0.333868705247536, 0.355398406383323, 0.881769829309294,
+    0.886509111835341, 0.354558297470842, 0.338061391498523, 0.837572592445812,
+    0.740456669179956, 0.29960269554832, 0.243530863029116, 0.598113557009019,
+    -0.234005374798244, -0.573957997908823, -0.29257503508742, -0.721851056006465,
+    -0.333150201873649, -0.826176260867679, -0.355209606162679, -0.881769829309136,
+    -0.354714417625422, -0.886509111835193, -0.337863995989156, -0.837572592445834,
+    -0.298959814541281, -0.740456669179901, -0.243800961380035, -0.598098901001453]
+
+
+@pytest.mark.parametrize("options", [{}, {"regional": False}])
+def test_default_and_disabled_modes_match_stored_legacy_output(options):
     lon, lat = np.meshgrid(np.linspace(-.2, .2, 10), np.linspace(49.8, 50.2, 10))
-    a = CloughTocherResampler(lon.ravel(), lat.ravel(), level=10, verbose=False)
-    b = CloughTocherResampler(lon.ravel(), lat.ravel(), level=10, regional=False, verbose=False)
-    np.testing.assert_array_equal(a.resample(lon.ravel()).cell_data, b.resample(lon.ravel()).cell_data)
+    lon, lat = lon.ravel(), lat.ravel()
+    values = np.sin(7 * lon) * np.cos(5 * (lat - 50)) + .3 * lon * (lat - 50)
+    result = CloughTocherResampler(lon, lat, level=10, verbose=False, **options).resample(values)
+    np.testing.assert_array_equal(np.asarray(result.cell_ids), LEGACY_IDS)
+    np.testing.assert_allclose(np.asarray(result.cell_data), LEGACY_VALUES, rtol=0, atol=1e-12)
+
+
+def grid():
+    lon, lat = np.meshgrid(np.arange(-30., 30.5, 1.), np.arange(20., 60.5, 1.))
+    return lon.ravel(), lat.ravel()
+
+
+def cells_in_box(level, lon_range, lat_range):
+    lon, lat = np.meshgrid(np.linspace(*lon_range, 400), np.linspace(*lat_range, 400))
+    ids = np.unique(healpix_geo.nested.lonlat_to_healpix(lon.ravel(), lat.ravel(), level,
+                                                         ellipsoid="sphere"))
+    clon, clat = healpix_geo.nested.healpix_to_lonlat(ids, level, ellipsoid="sphere")
+    clon = (np.asarray(clon) + 180) % 360 - 180
+    inside = ((clon > lon_range[0]) & (clon < lon_range[1])
+              & (np.asarray(clat) > lat_range[0]) & (np.asarray(clat) < lat_range[1]))
+    return ids[inside]
+
+
+def test_well_supported_global_data_are_flagged_as_supported(samples):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", InsufficientHaloWarning)
+        op = CloughTocherResampler(*samples, level=4, regional=True, out_cell_ids=np.arange(12 * 4**4),
+                                   ellipsoid="sphere", verbose=False)
+    assert op.regional_diagnostics["covered"].all()
+    assert op.regional_diagnostics["halo_supported"].all()
+
+
+# Level 8 upsamples the 1-degree grid: its output halo (0.46 degree) is
+# smaller than the source spacing, so source spacing must set the halo.
+@pytest.mark.parametrize("level, lon_range, lat_range", [
+    (6, (-20., 20.), (30., 50.)), (8, (-4., 4.), (38., 42.))])
+def test_interior_of_complete_regional_grid_is_supported(level, lon_range, lat_range):
+    ids = cells_in_box(level, lon_range, lat_range)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", InsufficientHaloWarning)
+        op = CloughTocherResampler(*grid(), level=level, regional=True, out_cell_ids=ids,
+                                   ellipsoid="sphere", verbose=False)
+    assert op.K == len(ids)
+    assert op.regional_diagnostics["halo_supported"].all()
+    # The data boundary itself must still be reported.
+    edge = cells_in_box(level, (-29.9, 29.9), (20.05, 20.6))
+    with pytest.warns(InsufficientHaloWarning):
+        op = CloughTocherResampler(*grid(), level=level, regional=True, out_cell_ids=edge,
+                                   ellipsoid="sphere", verbose=False)
+    assert not op.regional_diagnostics["halo_supported"].any()
+
+
+@pytest.mark.parametrize("ellipsoid", ["sphere", "WGS84"])
+def test_automatic_candidates_follow_default_coverage(ellipsoid):
+    lon, lat = np.meshgrid(np.linspace(-6, 4, 41), np.linspace(48, 52, 21))
+    lon, lat = lon.ravel(), lat.ravel()
+    default = CloughTocherResampler(lon, lat, level=8, ellipsoid=ellipsoid, verbose=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", InsufficientHaloWarning)
+        op = CloughTocherResampler(lon, lat, level=8, regional=True, ellipsoid=ellipsoid, verbose=False)
+    np.testing.assert_array_equal(op.cell_ids.numpy(), default.cell_ids.numpy())
+    assert op.regional_diagnostics["covered"].all()
+    values = np.cos(np.radians(lat)) * np.sin(np.radians(3 * lon))
+    assert np.isfinite(op.resample(values).cell_data).all()
+    for key in ("covered", "halo_supported", "patch_count", "nearest_sample_angle_rad"):
+        assert len(op.regional_diagnostics[key]) == op.K
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_values_and_derivatives_are_continuous_across_hull_taper(dtype):
+    lon, lat = grid()
+    model = RegionalCT(lon, lat, level=6, region_level=2, halo_resolutions=2,
+                       radius=6371000., dtype=dtype, device=torch.device("cpu"),
+                       grad_det_floor_rel=1e-9)
+    values = field(lon, lat)
+    # The data-boundary hull edge between (0, 20N) and (1, 20N). Its source
+    # hull taper reaches one at an inward distance of exactly one halo.
+    a, b = xyz(np.array([0., 1.]), np.array([20., 20.]))
+    center = (a + b) / np.linalg.norm(a + b)
+    direction = np.cross(a, b)
+    direction /= np.linalg.norm(direction)
+    if direction[2] < 0:
+        direction = -direction
+    steps = np.array([1e-3, 5e-4, 2.5e-4]) * model.halo * (10 if dtype == torch.float32 else 1)
+    errors = []
+    for step in steps:
+        t = model.halo + np.array([-step, 0., step])
+        q = np.cos(t[:, None]) * center + np.sin(t[:, None]) * direction
+        qlon = np.degrees(np.arctan2(q[:, 1], q[:, 0]))
+        qlat = np.degrees(np.arctan2(q[:, 2], np.hypot(q[:, 0], q[:, 1])))
+        result, diagnostics = evaluate(model, values, qlon, qlat)
+        assert diagnostics["covered"].all() and np.isfinite(result).all()
+        left, right = (result[1] - result[0]) / step, (result[2] - result[1]) / step
+        errors.append(abs(right - left))
+        assert abs(result[2] - result[0]) < step * 2
+    roundoff = 32 * torch.finfo(dtype).eps / steps[-1]
+    assert errors[-1] < .002 + roundoff
+    assert errors[-1] <= .65 * errors[0] + roundoff
 
 
 @pytest.mark.parametrize("options", [{"regional": 1}, {"region_level": 0},

@@ -38,6 +38,10 @@ def angles(points, center):
     return np.arctan2(np.linalg.norm(np.cross(points, center), axis=-1), points @ center)
 
 
+DIAGNOSTIC_ARRAYS = ("covered", "halo_supported", "patch_count",
+                     "nearest_sample_angle_rad", "effective_halo_angle_rad")
+
+
 def report_halo(diagnostics, stage):
     uncovered = int((~diagnostics["covered"]).sum())
     insufficient = int((diagnostics["covered"] & ~diagnostics["halo_supported"]).sum())
@@ -45,8 +49,10 @@ def report_halo(diagnostics, stage):
         warnings.warn(
             f"Regional CT {stage}: {uncovered} uncovered queries (returned as NaN), "
             f"{insufficient} covered queries without a full geometric halo; "
-            f"halo={diagnostics['halo_resolutions']:g} HEALPix resolutions "
-            f"({diagnostics['halo_angle_rad']:.6g} rad). No automatic halo expansion. "
+            f"halo=max({diagnostics['halo_resolutions']:g} HEALPix resolutions "
+            f"({diagnostics['halo_angle_rad']:.6g} rad), local source spacing) per query: "
+            "no contributing chart holds data around the query within that halo, "
+            "or the nearest sample is farther than it. No automatic halo expansion. "
             f"Inspect {'regional_inverse_diagnostics' if stage == 'inverse' else 'regional_diagnostics'}; "
             "geometric support is not an accuracy certificate.",
             InsufficientHaloWarning, stacklevel=4,
@@ -61,6 +67,18 @@ class RegionalCT:
     bumps are multiplied by C1 tapers at the actual source convex-hull edges.
     Thus a chart's contribution vanishes with zero derivative before leaving
     its valid domain. Normalization is continuous wherever total weight > 0.
+
+    Halo support of a query uses the effective halo
+    ``h = max(halo_resolutions * output resolution, local source spacing)``,
+    where the local source spacing is the angular distance from the query's
+    nearest sample to that sample's fourth nearest neighbour (the larger
+    spacing of a rectangular grid). A query is halo supported when (a) at
+    least one chart that contributes positive weight to it has the whole
+    geodesic disk of radius ``h`` around it inside its source hull, so data
+    surround the query within the halo; and (b) its nearest sample lies
+    within ``h``, so the hull does not merely bridge a data hole. Charts that
+    reach the query only through their blending margin do not clear the flag.
+    The chart geometry, tapers and interpolated values do not depend on ``h``.
     """
     def __init__(self, lon, lat, level, region_level, halo_resolutions,
                  radius, dtype, device, grad_det_floor_rel):
@@ -85,6 +103,11 @@ class RegionalCT:
         self.grad_det_floor_rel = grad_det_floor_rel
         self.source_xyz = xyz(self.lon, self.lat)
         self.source_tree = cKDTree(self.source_xyz)
+        # Local spacing: chord to the fourth nearest neighbour (fewer if the
+        # input is tiny), converted to an angle.
+        k = min(5, len(self.lon))
+        chord = self.source_tree.query(self.source_xyz, k=k)[0][:, k - 1]
+        self.source_spacing = 2 * np.arcsin(np.clip(chord / 2, 0, 1))
         # Charts use a spherical indexing cover for both Earth models; the
         # actual output cell positions still use the caller's Earth model.
         ids = np.arange(12 * 4 ** region_level, dtype=np.uint64)
@@ -136,10 +159,13 @@ class RegionalCT:
         queries = xyz(lon, lat)
         count = len(lon)
         qtree = cKDTree(queries)
+        nearest_chord, nearest = self.source_tree.query(queries)
+        nearest_angle = 2 * np.arcsin(np.clip(nearest_chord / 2, 0, 1))
+        halo = np.maximum(self.halo, self.source_spacing[nearest])
         relevant = sorted({i for group in self.center_tree.query_ball_point(
             queries, 2 * math.sin(self.core / 2)) for i in group})
         total = np.zeros(count)
-        supported = np.ones(count, dtype=bool)
+        supported = np.zeros(count, dtype=bool)
         patch_count = np.zeros(count, dtype=np.int64)
         row_parts, col_parts, value_parts = [], [], []
         unusable = 0
@@ -161,7 +187,7 @@ class RegionalCT:
                 distance = np.arcsin(np.clip(-(queries[qi] @ normal), -1, 1))
                 s = np.clip(distance / self.halo, 0, 1)
                 weights *= s * s * (3 - 2 * s)
-                certified &= distance >= self.halo
+                certified &= distance >= halo[qi]
             valid = (simplex >= 0) & (weights > 0)
             if not valid.any():
                 continue
@@ -175,12 +201,10 @@ class RegionalCT:
             col_parts.append(torch.as_tensor(qi, device=self.device)[ii[1]])
             value_parts.append(local.values().double() * torch.as_tensor(weights, device=self.device)[ii[1]])
             total[qi] += weights
-            supported[qi] &= certified
+            supported[qi] |= certified
             patch_count[qi] += 1
         covered = total > 0
-        nearest_chord, _ = self.source_tree.query(queries)
-        nearest_angle = 2 * np.arcsin(np.clip(nearest_chord / 2, 0, 1))
-        supported &= nearest_angle <= self.halo
+        supported &= nearest_angle <= halo
         if row_parts:
             rows, cols = torch.cat(row_parts), torch.cat(col_parts)
             values = torch.cat(value_parts) / torch.as_tensor(total, device=self.device)[cols]
@@ -200,10 +224,11 @@ class RegionalCT:
         diagnostics = dict(covered=covered, halo_supported=covered & supported,
                            patch_count=patch_count, unusable_charts=unusable,
                            nearest_sample_angle_rad=nearest_angle,
+                           effective_halo_angle_rad=halo,
                            halo_resolutions=self.halo_resolutions, halo_angle_rad=self.halo,
                            region_level=self.region_level)
         matrix = matrix.to_sparse_coo().index_select(
             1, torch.as_tensor(inverse, device=self.device)).coalesce().to_sparse_csr()
-        for key in ("covered", "halo_supported", "patch_count", "nearest_sample_angle_rad"):
+        for key in DIAGNOSTIC_ARRAYS:
             diagnostics[key] = diagnostics[key][inverse]
         return matrix, diagnostics

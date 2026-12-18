@@ -50,11 +50,14 @@ without full geometric halo support. `regional_diagnostics` gives per-output
 coverage, halo-support flags, contributing-chart counts and nearest-observation
 angular distance. Reverse diagnostics are separate.
 
-A halo-support flag requires hull clearance of at least the halo width in
-every contributing chart and a source observation within a halo radius.
-It is a conservative geometric indicator, not a certificate of sufficient
+A halo-support flag uses the effective halo max(halo width, local source
+spacing). It requires that at least one chart contributing positive weight has
+hull clearance of at least that halo around the query, and a source observation
+within it. Charts reaching the query only through their blending margin do not
+clear the flag. It is a geometric indicator, not a certificate of sufficient
 sampling or scientific accuracy. Covered but flagged queries retain the
-best-available interpolant; uncovered queries return NaN. No automatic halo
+best-available interpolant; uncovered explicitly requested queries return
+NaN, while uncovered automatic candidates are dropped as in the default mode. No automatic halo
 growth occurs. Users can explicitly compare widths 2, 4 and 8.
 
 ## Executed validation
@@ -96,7 +99,9 @@ other resampler tests pass. No tests were removed, skipped or loosened.
 from the public Pangeo-FISH #277 tide inputs recovered in #146:
 
 - 42,240 source samples; all 43,008 requested cells covered.
-- 37,403 cells pass the geometric halo indicator; 5,605 are flagged.
+- 37,403 cells pass the geometric halo indicator; 5,605 are flagged. This
+  count predates the corrected halo definition (witness chart plus
+  source-spacing-aware halo) and has not been re-run; it overstates flagging.
 - 16 queried charts, 916,461 combined sparse coefficients.
 - Finite values on all covered outputs in the four tested rows.
 - About 14 seconds for construction plus four rows on the recorded single-thread

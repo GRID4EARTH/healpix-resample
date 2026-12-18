@@ -275,12 +275,19 @@ it is a separate interpolator, not the transpose or inverse of `M`.
 IDs:
 
 - `covered`: at least one valid chart has positive blending weight.
-- `halo_supported`: all contributing charts have at least a full halo of
-  convex-hull clearance, and the query has a source observation within one
-  halo radius. This is a conservative **geometric indicator**, not a guarantee
-  of sampling adequacy, numerical accuracy or physical validity.
+- `halo_supported`: with the effective halo
+  `h = max(halo_resolutions * theta, local source spacing)`, at least one chart
+  that contributes positive weight to the query holds the whole geodesic disk
+  of radius `h` around it inside its source convex hull, and the nearest
+  source observation lies within `h`. Charts that only reach the query through
+  their blending margin do not clear the flag. The local source spacing is the
+  angular distance from the nearest observation to its fourth nearest
+  neighbour, so upsampling a complete source is not flagged. This is a
+  **geometric indicator**, not a guarantee of sampling adequacy, numerical
+  accuracy or physical validity; it does not change the interpolated values.
 - `patch_count`: number of contributing charts.
 - `nearest_sample_angle_rad`: angular distance to the nearest observation.
+- `effective_halo_angle_rad`: the effective halo `h` used for that query.
 
 It also records `halo_resolutions`, `halo_angle_rad`, `region_level` and the
 number of unusable queried charts. `regional_inverse_diagnostics` provides
@@ -291,10 +298,11 @@ full halo support once at construction (and separately when building the
 inverse). Import it from `healpix_resample.clough_tocher`. No halo is enlarged
 automatically. Covered but insufficiently supported queries retain their
 best-available interpolant and are flagged; uncovered outputs are NaN.
-Unlike legacy hull filtering, regional mode retains requested IDs even when
-uncovered. Without explicit IDs it retains the existing footprint/ring candidate
-set, also marking uncovered candidates as NaN. It does not enumerate every
-cell inside large unsampled holes; use explicit IDs for a fixed global target.
+Unlike legacy hull filtering, regional mode retains explicitly requested IDs
+even when uncovered. Without explicit IDs it keeps only the covered cells of the
+existing footprint/ring candidate set, like the default mode. It does not
+enumerate every cell inside large unsampled holes; use explicit IDs for a fixed
+global target.
 
 Missing source values propagate through the cached stencil. They do not cause
 per-batch chart removal or a changing normalization. Regional mode does not
