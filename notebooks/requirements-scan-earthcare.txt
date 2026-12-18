@@ -3,6 +3,7 @@
 h5py
 fsspec
 s3fs
+boto3  # serve_s3_zarr.py
 xarray
 zarr
 xdggs
