@@ -79,6 +79,11 @@
   next to a large one used to stop short of its tolerance and raise
   `PSFConvergenceWarning`. One-row results are unchanged bit for bit; batched results
   change in their last digits.
+- PSF: `resample_vector(u, v)` and `resample_vector_subset` resample tangent
+  vectors through their three Cartesian components, then project them on the
+  east/north frame of each cell (geodetic on WGS84), with a joined NaN mask, the
+  `radial` residual and `n_speed_above_input` as diagnostics. `clip` and
+  `conservative` are refused. New `VectorResampleResults`. Scalar results unchanged.
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
