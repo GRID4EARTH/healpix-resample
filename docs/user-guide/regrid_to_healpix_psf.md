@@ -360,6 +360,31 @@ scalar fits and of the spin-1 route. The default backend needs the spin-1 ring
 transforms of healpix-analyse (healpix-analyse#156); `--backend direct` is an
 exact stand-in for small degrees (`--lmax` up to about 16).
 
+#### Optional divergence and curl penalty (#149)
+
+Near a coast or a data gap, the vector fit may add divergence or rotation that
+no observation supports. `lam_div` and `lam_curl` (off by default) add
+`lam_div |s div|^2 + lam_curl |s curl|^2` to the fit, with `s` the angular size of a
+cell, so the weights are dimensionless like `lam`. The whole field is penalised,
+not only what the fit adds to the kernel average. Cells whose neighbours are
+outside the solved cells, or masked in that field, carry no penalty. Keep
+`lam > 0`.
+
+```python
+res = op.resample_vector(u, v, lam=0.03, lam_div=10.0, lam_curl=10.0)
+```
+
+The matrices come from healpix-analyse's `HealPixDivCurl.sparse_matrix()`
+(healpix-analyse#158, not released yet); meanwhile pass your own with
+`divcurl=(D, C)`: torch sparse `(K, 2K)` acting on `(u, v)` (all `u`, then all
+`v`) at `op.cell_ids`, per radian. On a test cap at level 8 with a masked half,
+with healpix-analyse's matrices, a weight of 10 cut the spurious divergence (as
+that smoothed operator measures it) by 5.5 times with no change in error, for 9
+times more iterations. Grid-scale divergence, below the operator's smoothing,
+is hardly penalised.
+With a penalty, only `lam`, `max_iter`, `tol` and `min_valid_weight` are
+accepted, and `resample_vector_subset` is not available.
+
 ### `invert(hval)`
 
 Project HEALPix field(s) back to sample locations.
