@@ -313,6 +313,40 @@ not guaranteed exactly equivalent to a global inversion or globally conservative
 See the [parent-cell guide](regrid_to_healpix_parent_cell_subsetting.md) and its
 halo-validation example.
 
+### `resample_vector(u, v, **resample_kwargs)` and `resample_vector_subset(u, v, out_cell_ids, ...)`
+
+Tangent vectors given by their eastward and northward components (winds, ocean
+currents, sea-ice velocity). Resampling `u` and `v` as two scalars is wrong
+wherever the east/north frame turns between a sample and its cell: the error
+grows as `sin(lat) * dlon` and has no limit at the poles. `resample_vector`:
+
+1. embeds each sample as the 3-component Cartesian vector
+   `c = u * e_east + v * e_north` (each component is a true scalar on the sphere);
+2. fits the three components with the scalar fit (same operator, `lam`,
+   `jacobi`, `min_valid_weight`, ...), as `3 * B` rows of one call;
+3. projects at each cell centre, `u = c . e_east`, `v = c . e_north`, and returns
+   the part along the outward normal as `radial`, a diagnostic that is small
+   wherever the samples constrain the cell.
+
+On WGS84 the frames use the geodetic latitude at the samples and at the cell
+centres. A sample exactly at a pole uses the frame of its own longitude.
+
+A sample where `u` or `v` is NaN is missing for both components, so `u`, `v` and
+`radial` are NaN in the same cells. `clip` and `conservative=True` are refused:
+bounds on components depend on the frame, and a component integral is not kept
+by the projection. `n_speed_above_input` counts, per field, the cells whose speed
+exceeds the largest input speed (a count, not a clip). Its margin covers
+rounding, not fit error: it can be nonzero near the edges of the sample domain,
+where cells are extrapolated, even for a smooth field.
+
+On a polar cap at level 8 (tests/test_psf_vector.py), the error of the vector
+fit is about 1e-3 of the speed, the same as the scalar fit of one Cartesian
+component; the two-scalar fit of `u` and `v` is wrong by about 0.4 of the speed
+near the pole.
+
+Batch-row numbers in `PSFConvergenceWarning` refer to the component rows (`3 b`
+to `3 b + 2` for field `b`).
+
 ### `invert(hval)`
 
 Project HEALPix field(s) back to sample locations.
