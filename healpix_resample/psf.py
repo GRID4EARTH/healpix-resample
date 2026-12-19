@@ -1728,7 +1728,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
 
         The fit is equivariant under a rotation of the field, up to the
         solver tolerance: the three component rows are solved in one batch,
-        with the stopping rule of :func:`conjugate_gradient`.
+        with the stopping rule of ``conjugate_gradient``.
 
         Args:
             u, v: eastward and northward components, ``(B, N)`` or ``(N,)``,
