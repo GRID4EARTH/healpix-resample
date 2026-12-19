@@ -156,6 +156,12 @@ def conjugate_gradient(
         x = torch.zeros_like(b)
     else:
         x = x0.clone()
+        # A is SPD, so a row whose right-hand side is zero has the solution 0:
+        # set it now, whatever the warm start, and that row is then converged
+        # with a zero residual.
+        zero_rhs = torch.sum(b * b, dim=-1) == 0
+        if bool(zero_rhs.any()):
+            x[zero_rhs] = 0
 
     r = b - A_mv(x)          # residual
     z = r if preconditioner is None else r * preconditioner
@@ -163,7 +169,13 @@ def conjugate_gradient(
     rs_old = _wdot(r, r)
     rz_old = rs_old if preconditioner is None else _wdot(r, z)
 
-    b_norm = torch.sqrt(torch.sum(_wdot(b, b)))
+    # Each batch row stops on its own tolerance, tol * |b_row| (#151): the
+    # residual check of `cg_convergence` is per row too. A row that has
+    # converged takes zero steps while the others go on. With one row this
+    # is the former test, max(|r|) <= tol * |b|, unchanged bit for bit.
+    b_row = torch.sqrt(_wdot(b, b))
+    b_norm = torch.sqrt(torch.sum(b_row * b_row))
+    done = b_row == 0
     bad_curvature = torch.zeros_like(rs_old, dtype=torch.bool)
     if b_norm == 0:
         info = {"residual_norms": b.new_zeros((1, *rs_old.shape)),
@@ -191,6 +203,8 @@ def conjugate_gradient(
         # Give it a zero step instead of the 0/0 = nan that would otherwise
         # reach x.
         alpha = torch.where(denom != 0, rz_old / torch.where(denom != 0, denom, 1.0), 0.0)
+        # a row that has converged does not move
+        alpha = torch.where(done, torch.zeros_like(alpha), alpha)
         # in place, without the (B, K) temporaries of alpha * p and alpha * Ap
         x.addcmul_(alpha.reshape(-1, 1), p)
         r.addcmul_(alpha.reshape(-1, 1), Ap, value=-1.0)
@@ -198,8 +212,10 @@ def conjugate_gradient(
 
         residual_norms.append(torch.sqrt(rs_new))
 
-        # stopping criterion: relative residual (in the same weighted norm as rs_new)
-        if torch.max(torch.sqrt(rs_new)) <= tol * b_norm:
+        # stopping criterion: relative residual of each row, in the same
+        # weighted norm as rs_new
+        done = done | (torch.sqrt(rs_new) <= tol * b_row)
+        if bool(done.all()):
             rs_old = rs_new
             stop_reason = "converged"
             break
@@ -210,6 +226,8 @@ def conjugate_gradient(
             z = r * preconditioner
             rz_new = _wdot(r, z)
         beta = torch.where(rz_old != 0, rz_new / torch.where(rz_old != 0, rz_old, 1.0), 0.0)
+        # keep the direction of a converged row bounded (it takes no step)
+        beta = torch.where(done, torch.zeros_like(beta), beta)
         p.mul_(beta.reshape(-1, 1)).add_(z)
         rs_old = rs_new
         rz_old = rz_new
@@ -1183,8 +1201,9 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         Input without NaN samples goes through the unchanged operations
         (bit for bit the same cell data and ``cg_niters``). In a batch with
         mixed rows, a row without NaN samples equals the same row resampled
-        alone to the solver tolerance, not bit for bit: the stopping test of
-        the CG is shared by the rows of a call.
+        alone to the solver tolerance, not bit for bit: each row stops on its
+        own tolerance (#151), but the iterations it shares with the other
+        rows of the call follow a different path.
 
         Cost with NaN samples (only when some row has them): a float
         ``(B, N)`` mask, the in-place product of the residual with it in each
@@ -1234,8 +1253,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         are excluded from the CG solve entirely (rather than relying on the
         ``0/0`` that an all-zero row would otherwise produce inside
         ``conjugate_gradient``, which is not guaranteed to resolve to NaN
-        without corrupting the shared, all-rows-at-once stopping criteria
-        computed via ``torch.max(...)`` there) and their ``hval`` row is set
+        without corrupting the stopping test of the other rows there) and their ``hval`` row is set
         directly to ``nan``. ``cg_residual_norms``/``cg_niters`` reflect only
         the rows that actually went through a CG solve; if every row is
         all-NaN, ``cg_niters`` is ``0`` and ``cg_residual_norms`` is ``nan``.

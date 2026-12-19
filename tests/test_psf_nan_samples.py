@@ -154,21 +154,27 @@ def base_cls():
 def test_legacy_stopping_without_nan_is_bit_for_bit_the_reference(op, base_cls, samples, kwargs):
     base_op = base_cls(*_lonlat(*samples), **_KW)
     v = _field(samples, np.zeros(N * N, dtype=bool))
-    for val in (v, np.stack([v, v[::-1].copy()])):    # one row, and a batch
-        # The default stopping policy intentionally changed for #94. The
-        # explicit False path remains the bitwise historical compatibility API.
-        new = op.resample(val, precision_aware=False, **kwargs)
-        old = base_op.resample(val, **kwargs)
-        np.testing.assert_array_equal(new.cell_data, old.cell_data)
-        assert int(new.cg_niters) == int(old.cg_niters)
+    # The default stopping policy intentionally changed for #94. The
+    # explicit False path remains the bitwise historical compatibility API
+    # for one row.
+    new = op.resample(v, precision_aware=False, **kwargs)
+    old = base_op.resample(v, **kwargs)
+    np.testing.assert_array_equal(new.cell_data, old.cell_data)
+    assert int(new.cg_niters) == int(old.cg_niters)
+    # A batch: each row now stops on its own tolerance (#151), so the rows
+    # agree with the reference to the solver tolerance, not bit for bit.
+    batch = np.stack([v, v[::-1].copy()])
+    new = op.resample(batch, precision_aware=False, **kwargs)
+    old = base_op.resample(batch, **kwargs)
+    np.testing.assert_allclose(new.cell_data, old.cell_data, rtol=1e-5)
 
 
 # --- (iii) rows with different NaN patterns ----------------------------------
 
 def test_rows_with_different_nan_patterns(op, samples, cells):
     # Each row is the single-row result to the solver tolerance, not bit for
-    # bit: the CG stopping test is shared by the rows of a call, so the number
-    # of iterations (and the last digits) depend on the other rows.
+    # bit: each row stops on its own tolerance (#151), but its iterations
+    # (and the last digits) follow another path in a batch.
     bads = [_bad_east(samples), _bad_isolated(samples), np.zeros(N * N, dtype=bool)]
     batch = np.stack([_field(samples, b) for b in bads])
     out = np.asarray(op.resample(batch, lam=0.1).cell_data, dtype="f8")

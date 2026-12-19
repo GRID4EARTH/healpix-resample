@@ -75,6 +75,10 @@
   `lam=0` and more cells than samples): bounds do not make the fit unique. Values
   are unchanged. New user-guide section and `diagnostics.coarse_source` script for a
   source coarser than the target (ERA5 N320 to level 8: `lam=0.03`) (#153).
+- PSF: in a batched fit each row now stops on its own tolerance (#151). A small row
+  next to a large one used to stop short of its tolerance and raise
+  `PSFConvergenceWarning`. One-row results are unchanged bit for bit; batched results
+  change in their last digits.
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
