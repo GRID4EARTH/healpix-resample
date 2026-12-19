@@ -1092,10 +1092,15 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
 
         Sparse sampling
         ---------------
-        With lam=0 and clip=None, more cells than input samples triggers
-        UnderdeterminedPSFWarning. This structural count check does not detect
-        every ill-conditioned system and does not change the solution. Choose
-        damping or physical bounds explicitly for sparse inputs.
+        With lam=0, more cells than input samples triggers
+        UnderdeterminedPSFWarning, with or without ``clip``: bounds hold only
+        the cells that reach them and leave the others undetermined, so they
+        do not make the fit unique; damping (``lam > 0``) does. This
+        structural count check does not detect every ill-conditioned system
+        and does not change the solution. For a source coarser than the
+        target, such as ERA5 on its N320 grid to level 8, use a small damping
+        (``lam=0.03`` was measured) and physical bounds where the field has
+        them; see the PSF user guide.
 
         Numerical convergence
         ---------------------
@@ -1264,11 +1269,12 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
             raise ValueError(
                 f"min_valid_weight must be a number in [0, 1], got {min_valid_weight!r}."
             )
-        if lam == 0 and clip is None and self.K > self.N:
+        if lam == 0 and self.K > self.N:
             warnings.warn(
                 "Potentially underdetermined PSF fit: more output cells than input "
-                "samples with lam=0 and clip=None; use explicit damping or bounds. "
-                "This count check is not a condition-number estimate.",
+                "samples with lam=0; use explicit damping (e.g. lam=0.03). Bounds "
+                "(clip) hold only the cells that reach them and do not make the fit "
+                "unique. This count check is not a condition-number estimate.",
                 UnderdeterminedPSFWarning, stacklevel=2,
             )
         if not isinstance(return_coverage, bool):
