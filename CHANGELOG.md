@@ -5,8 +5,9 @@
 - PSF: `PSFConvergenceWarning` of a bounded fit (`clip`) run with `lam=0` now says
   that the fit has no unique solution and that a small damping (`lam` of 1e-3 to
   1e-2) makes it converge. Values are unchanged; no default changes. New tests
-  pin the undamped bounded fit: it is the same in f9f141b and 2026.12.1, and does
-  not depend on the thread count, the neighbour-search backend or the batching.
+  check the undamped bounded fit against f9f141b and 2026.12.1 (which agree), within
+  tolerances since it is not unique; on one machine it does not depend on the thread
+  count, the neighbour-search backend or the batching. The damped fit is pinned.
   The difference reported in #182 came from a damping retry in the converter of
   the earlier run, not from healpix-resample (#182).
 

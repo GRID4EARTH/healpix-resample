@@ -15,8 +15,9 @@ every fit raising ``PSFConvergenceWarning`` with ``lam=0.03``; the re-run
 (healpix-convert cce412b, ``lam=0``) did not, so it kept the ``lam=0`` fit. At
 ``lam=0.03`` the release reproduces the trial's store to float32 precision.
 The solver path itself did not change: f9f141b and 2026.12.1 give the same
-bounded fit, bit for bit, on the case below. These tests pin that path, so a
-later change to it shows up here. They also check that the path does not
+bounded fit, bit for bit, on the case below. These tests check that path
+within tolerances (the cells left at a bound depend on the platform's
+rounding), so a later change to it shows up here, and pin the damped fit. They also check that the path does not
 depend on the thread count, the neighbour-search backend or the batching,
 and that a small damping makes the fit converge.
 
@@ -97,18 +98,31 @@ def test_undamped_bounded_fit_does_not_converge(op, case):
     assert convergence_warnings(caught), "lam=0 with clip was expected to stop at its limits"
 
 
-def test_undamped_bounded_fit_is_pinned(op, case):
+def test_undamped_bounded_fit_stays_near_its_reference(op, case):
     """The values of f9f141b and of release 2026.12.1, which agree bit for
-    bit. A change here is a change of the solver path of the undamped bounded
-    fit: if it is intended, say so in the changelog and update these numbers."""
+    bit on one machine (Windows, x86-64). The fit has no unique solution, so
+    the cells left exactly at a bound depend on rounding, hence on the
+    platform and the BLAS (1 041 instead of 1 044 at 1 on Linux CI): only
+    tolerances here. A change beyond them is a change of the solver path of
+    the undamped bounded fit: if it is intended, say so in the changelog and
+    update these numbers."""
     h = np.asarray(fit(op, case[2], lam=0.0)[0].cell_data)
+    assert np.all((h >= CLIP[0]) & (h <= CLIP[1]))
     n_low, n_high = int((h <= 0).sum()), int((h >= 1).sum())
-    if STRICT:
-        assert (n_low, n_high) == (1183, 1044)
-        assert h.sum() == pytest.approx(1055.95419968867, rel=1e-12)
-    else:
-        assert abs(n_low - 1183) <= 25 and abs(n_high - 1044) <= 25
-        assert h.sum() == pytest.approx(1055.95419968867, rel=1e-3)
+    assert abs(n_low - 1183) <= 25 and abs(n_high - 1044) <= 25
+    assert h.sum() == pytest.approx(1055.95419968867, rel=1e-3)
+
+
+def test_damped_bounded_fit_is_pinned(op, case):
+    """With lam=1e-2 the bounded fit has a unique solution and converges: its
+    sum and norm agree to 1e-8 between float32 and float64, so they are
+    pinned tightly. The cells left exactly at a bound still depend on
+    rounding (1 002 at 1 in float64, 989 in float32) and are not pinned."""
+    res, caught = fit(op, case[2], lam=1e-2)
+    assert not convergence_warnings(caught)
+    h = np.asarray(res.cell_data)
+    assert h.sum() == pytest.approx(1052.37059299, rel=1e-6)
+    assert np.sqrt(np.sum(h * h)) == pytest.approx(32.3774679689, rel=1e-6)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
