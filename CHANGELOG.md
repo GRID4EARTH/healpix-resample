@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## v2026.12.1 (2026-12-21)
+
+- Added opt-in `regional=True` Clough-Tocher construction with overlapping
+  spherical charts, smooth blending and a default two-resolution angular halo.
+  Antimeridian/polar neighborhoods use XYZ geometry without duplicated inputs.
+  `InsufficientHaloWarning` and per-output diagnostics report missing geometric
+  support; uncovered explicitly requested outputs remain NaN. No automatic halo growth or
+  default change is introduced (#114, #147).
+- Clough-Tocher now solves 2-D barycentric coordinates with signed determinants
+  instead of Gram normal equations. This avoids cancellation that produced
+  nonfinite or inaccurate weights for representable thin triangles, particularly
+  in float32. This does not impose positivity or change `clip=None` (#114, #146).
+- PSF: `UnderdeterminedPSFWarning` is now also raised when `clip` is set (with
+  `lam=0` and more cells than samples): bounds do not make the fit unique. Values
+  are unchanged. New user-guide section and `diagnostics.coarse_source` script for a
+  source coarser than the target (ERA5 N320 to level 8: `lam=0.03`) (#153).
+- PSF: in a batched fit each row now stops on its own tolerance (#151). A small row
+  next to a large one used to stop short of its tolerance and raise
+  `PSFConvergenceWarning`. One-row results are unchanged bit for bit; batched results
+  change in their last digits.
+- PSF: `diagnostics.vector_spin1_check` compares the vector mode with spin-1
+  transforms (error per latitude band, transfer and coherence per degree for E and B).
+  The default backend needs healpix-analyse#156; a direct-sum stand-in runs without it (#152).
+- PSF: optional divergence and curl penalty in `resample_vector` (`lam_div`, `lam_curl`,
+  off by default; matrices from healpix-analyse#158 or `divcurl=(D, C)`) (#149).
+- PSF: `resample_vector(u, v)` and `resample_vector_subset` resample tangent
+  vectors through their three Cartesian components, then project them on the
+  east/north frame of each cell (geodetic on WGS84), with a joined NaN mask, the
+  `radial` residual and `n_speed_above_input` as diagnostics. `clip` and
+  `conservative` are refused. New `VectorResampleResults`. Scalar results unchanged.
+
+## v2026.12.0 and earlier
+
 - New `ScanResampler` for along-track samples (altimeters, profilers, ship
   and float tracks): the map holds only the HEALPix cells crossed by the
   track, each sample is the linear interpolation along the track of the two
@@ -61,34 +94,6 @@
   patch (`benchmarks/psf_benchmark.py`): operator build 2.6-2.8x faster,
   `PSFResampler` end to end 1.8-2.0x on 4 threads, 1.5x on 16. The Conjugate
   Gradient stays in torch/scipy (#163).
-- Added opt-in `regional=True` Clough-Tocher construction with overlapping
-  spherical charts, smooth blending and a default two-resolution angular halo.
-  Antimeridian/polar neighborhoods use XYZ geometry without duplicated inputs.
-  `InsufficientHaloWarning` and per-output diagnostics report missing geometric
-  support; uncovered explicitly requested outputs remain NaN. No automatic halo growth or
-  default change is introduced.
-- Clough-Tocher now solves 2-D barycentric coordinates with signed determinants
-  instead of Gram normal equations. This avoids cancellation that produced
-  nonfinite or inaccurate weights for representable thin triangles, particularly
-  in float32. This does not impose positivity or change `clip=None`.
-- PSF: `UnderdeterminedPSFWarning` is now also raised when `clip` is set (with
-  `lam=0` and more cells than samples): bounds do not make the fit unique. Values
-  are unchanged. New user-guide section and `diagnostics.coarse_source` script for a
-  source coarser than the target (ERA5 N320 to level 8: `lam=0.03`) (#153).
-- PSF: in a batched fit each row now stops on its own tolerance (#151). A small row
-  next to a large one used to stop short of its tolerance and raise
-  `PSFConvergenceWarning`. One-row results are unchanged bit for bit; batched results
-  change in their last digits.
-- PSF: `diagnostics.vector_spin1_check` compares the vector mode with spin-1
-  transforms (error per latitude band, transfer and coherence per degree for E and B).
-  The default backend needs healpix-analyse#156; a direct-sum stand-in runs without it (#152).
-- PSF: optional divergence and curl penalty in `resample_vector` (`lam_div`, `lam_curl`,
-  off by default; matrices from healpix-analyse#158 or `divcurl=(D, C)`) (#149).
-- PSF: `resample_vector(u, v)` and `resample_vector_subset` resample tangent
-  vectors through their three Cartesian components, then project them on the
-  east/north frame of each cell (geodetic on WGS84), with a joined NaN mask, the
-  `radial` residual and `n_speed_above_input` as diagnostics. `clip` and
-  `conservative` are refused. New `VectorResampleResults`. Scalar results unchanged.
 - PSF now defaults to `precision_aware=True`: every PSF CG subsolve uses
   `max(tol, 10 * torch.finfo(operator.dtype).eps)`. Explicitly pass
   `precision_aware=False` to reproduce historical stopping. `lam=0` and
