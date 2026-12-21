@@ -12,6 +12,7 @@ Resamplers
    healpix_resample.GridBilinearResampler
    healpix_resample.BicubicResampler
    healpix_resample.CloughTocherResampler
+   healpix_resample.LanczosResampler
    healpix_resample.PSFResampler
    healpix_resample.CellPointResampler
    healpix_resample.GroupByResampler
