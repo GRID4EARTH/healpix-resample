@@ -10,9 +10,11 @@ problem has no unique solution. The active-set loop of
 ``PSFConvergenceWarning``. The values it returns are those of one solver path.
 
 #182 compared an ERA5 sea-ice conversion made with commit f9f141b and one made
-with release 2026.12.1. The trial behind the first one redid every fit that
-raised ``PSFConvergenceWarning`` with ``lam=0.03`` (healpix-convert b069176).
-The re-run did not (healpix-convert cce412b), so it kept the ``lam=0`` fit.
+with release 2026.12.1. Both used the plan of healpix-convert cce412b
+(``lam=0``), but the trial also carried a local patch that redid every fit
+raising ``PSFConvergenceWarning`` with ``lam=0.03``. The re-run did not, so it
+kept the ``lam=0`` fit; at ``lam=0.03`` the release reproduces the trial's
+store to float32 precision.
 The solver path itself did not change: f9f141b and 2026.12.1 give the same
 bounded fit, bit for bit, on the case below. These tests pin that path, so a
 later change to it shows up here. They also check that the path does not
