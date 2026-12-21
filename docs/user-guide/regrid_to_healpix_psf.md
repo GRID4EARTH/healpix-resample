@@ -512,6 +512,33 @@ python -m healpix_resample.diagnostics.coarse_source --level 8 --output coarse.j
 The grid of this script approximates N320 (about 1 % more points). The defaults
 of `resample` do not change.
 
+#### Bounds without damping (#182)
+
+`clip` does not replace damping. With `lam=0` and more cells than samples, the
+bounded fit has no unique solution. Its active-set loop stops at `max_outer`
+passes of `max_iter` iterations with `PSFConvergenceWarning`; cells stay pinned
+at the bounds, and the values are those of one solver path. Since #182 the
+warning says so for a bounded fit that ran with `lam=0`.
+
+On ERA5 at level 8 (2024-09-03, healpix-hk27 report, section 7.4), the smallest
+coherence with the source spectrum at `l` 201-400 was:
+
+| Field (bounded) | `lam=0` | `lam=1e-3` | `lam=1e-2` |
+|---|---:|---:|---:|
+| `hus` at 850 hPa, `clip=(0, None)` | 0.52 | 0.996 | 0.997 |
+| `pr`, conservative, `clip` | 0.79 | 0.990 | 0.994 |
+| snow water equivalent, conservative, `clip` | 0.42 | 0.945 | 0.968 |
+
+For sea ice (`clip=(0, 1)`), 1 536 cells where a damped fit gives 0.15 to 0.85
+were pinned at 0 or 1 with `lam=0`, against none with `lam=1e-2`. A field
+without bounds did not depend on `lam`. Use a small damping (`lam` of 1e-3 to
+1e-2, or `0.03` as above) whenever `clip` is set on such a source.
+
+A pipeline that redoes a fit with a damping when `PSFConvergenceWarning` is
+raised gives damped fields only for the variables whose fit did not converge,
+typically the bounded ones. Record the `lam` used per field: two conversions of
+the same day can otherwise differ for no reason in the code.
+
 ### Precision-aware stopping (PSF default)
 
 ```python

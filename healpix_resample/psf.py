@@ -1370,6 +1370,16 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         cg_niters = torch.tensor(0, device=self.device)
         n_clipped_low = n_clipped_high = None
         convergence = PSFConvergenceMonitor(tol, solve_tol, max_iter, max_outer)
+        if clip is not None and lam == 0 and self.K > self.N:
+            # #182: without damping, the bounded fit of more cells than samples
+            # has no unique solution; the active-set loop then stops at its
+            # limits with cells pinned at the bounds, and the result depends
+            # on the solver path.
+            convergence.bounded_hint = (
+                "The bounded fit (clip) ran with lam=0 and more cells than "
+                "samples: without damping it has no unique solution, cells can "
+                "stay pinned at the bounds, and the result depends on the solver "
+                "path. A small damping (lam of 1e-3 to 1e-2) makes it converge.")
         if clip is not None:
             _clip_bounds(clip, y, valid)  # validate the argument even if no row has data
             if int(max_outer) < 1:
