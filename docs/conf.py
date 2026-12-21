@@ -109,6 +109,7 @@ nitpick_ignore_regex = [
     # their own.
     (r"py:obj", r"healpix_resample\.UTMGrid\.(from_bounds|from_cell_ids|lonlat|padded|shape)"),
     (r"py:obj", r"healpix_resample\.CloughTocherResampler\.(MT|invert_valid)"),
+    (r"py:obj", r"healpix_resample\.LanczosResampler\.from_utm_grid"),
     # MT and M_cons are properties of KNeighborsResampler, and M and MT of
     # PSFResampler (built on first access), listed on every resampler's page
     # without a page of their own.

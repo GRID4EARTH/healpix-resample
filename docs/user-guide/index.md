@@ -98,6 +98,12 @@ Fastest option. One cell per sample, no interpolation.
 Delaunay triangulation + Clough-Tocher C1 cubic. Genuine bivariate interpolant, no extrapolation outside the sample convex hull.
 :::
 
+:::{grid-item-card} LanczosResampler
+:link: regrid_to_healpix_lanczos
+:link-type: doc
+Separable Lanczos-3 (or 2) kernel on a regular raster (Sentinel-2 UTM tile, lon/lat grid). Keeps fine texture with little smoothing.
+:::
+
 :::{grid-item-card} PSFResampler
 :link: regrid_to_healpix_psf
 :link-type: doc
@@ -143,6 +149,7 @@ regrid_to_healpix_bilinear
 regrid_to_healpix_nearest
 regrid_to_healpix_bicubic
 regrid_to_healpix_clough_tocher
+regrid_to_healpix_lanczos
 regrid_to_healpix_psf
 regrid_to_healpix_overlap_conservative
 regrid_to_healpix_parent_cell_subsetting

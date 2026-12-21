@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New `LanczosResampler`: separable Lanczos-a interpolation (`a = 3` by default, or 2) of a
+  regular raster at HEALPix cell centres. The source is a tile in a projected CRS (affine
+  `transform` + `crs`, e.g. a Sentinel-2 UTM tile, or a `UTMGrid`), a regular lon/lat grid or
+  per-pixel lon/lat. Weights are normalised per axis, exact at pixel centres; a cell whose
+  footprint touches a NaN or leaves the raster is NaN, or renormalised over the valid pixels with
+  `renormalize=True`. Keeps fine texture that bilinear smooths away. Existing resamplers unchanged.
+
 ## v2026.12.1 (2026-12-21)
 
 - Added opt-in `regional=True` Clough-Tocher construction with overlapping
