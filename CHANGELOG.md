@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- PSF: `resample(..., clip=..., conservative="scale")` keeps the area-weighted
+  mean of a bounded fit by scaling it towards the bound it moved away from
+  (`h' = lo + s (h - lo)`, or towards `hi`), instead of the `H^-1 1` correction
+  of `conservative=True`. The field stays in its box, keeps the shape of the
+  bounded fit and no solve is added. A row that scaling cannot correct gets the
+  `conservative=True` correction. On unresolved positive features (where `clip`
+  raises the mean by about 35 %, as for ERA5 `cl` at 50 hPa) the large-scale
+  error is 10 to 30 % lower than with `conservative=True`; on resolved
+  features the two agree. `conservative=True`
+  is unchanged (#185).
 - PSF: `PSFConvergenceWarning` of a bounded fit (`clip`) run with `lam=0` now says
   that the fit has no unique solution and that a small damping (`lam` of 1e-3 to
   1e-2) makes it converge. Values are unchanged; no default changes. New tests

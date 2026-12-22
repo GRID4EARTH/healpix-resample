@@ -33,6 +33,30 @@ from healpix_resample.base import ResampleResults, VectorResampleResults, T_Arra
 from healpix_resample.knn import KNeighborsResampler, _safe_normalize, _sigma_level_m, _lonlat_to_xyz
 
 
+def _scale_to_target(h, lo, hi, target, lsum):
+    """``resample(..., conservative="scale")``: scale each row of the bounded
+    fit ``h`` (S, K) towards the bound its sum moved away from, so that
+    ``lsum(h') == target`` (S, 1). ``lo``, ``hi`` are the row bounds (S, 1).
+
+    ``h' = a + s (h - a)``, with ``a = lo`` when the sum is above the target
+    and ``a = hi`` when it is below, and ``s`` in [0, 1]: ``h'`` stays inside
+    ``[lo, hi]`` and keeps the shape of ``h``. Returns ``(h', ok)``; ``ok``
+    (S, 1) is False for the rows that scaling cannot correct (bound not
+    finite, target out of reach): there ``h'`` is ``h``."""
+    n = lsum(torch.ones_like(h))
+    cur = lsum(h)
+    anchor = torch.where(cur > target, lo, hi)
+    a_sum = anchor * n
+    denom = cur - a_sum
+    nonzero = denom != 0
+    s = torch.where(nonzero, (target - a_sum) / torch.where(nonzero, denom, 1.0), 1.0)
+    ok = (torch.isfinite(anchor) & torch.isfinite(s) & (s >= 0) & (s <= 1)
+          & (nonzero | (cur == target)))
+    s = torch.where(ok, s, torch.ones_like(s))
+    anchor = torch.where(ok, anchor, torch.zeros_like(anchor))
+    return anchor + s * (h - anchor), ok
+
+
 class UnderdeterminedPSFWarning(UserWarning):
     """The undamped, unbounded PSF system has more cells than samples."""
 
@@ -1045,7 +1069,7 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         tol: float = 1e-8,
         x0: Optional[torch.Tensor] = None,
         return_info: bool = False,
-        conservative: bool = False,
+        conservative: "bool | str" = False,
         clip=None,
         max_outer: int = 10,
         jacobi: bool = False,
@@ -1084,6 +1108,9 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                 sums over the valid samples: the returned cells meet the
                 target exactly, also with the default ``min_valid_weight``.
                 Off by default -- does not change existing behaviour.
+                ``"scale"`` (with ``clip``): the same target, met by scaling
+                the bounded fit towards the bound the mean moved away from
+                (see "Bounded fit"); keeps the shape of a sparse field.
             clip: ``None`` (the default: unconstrained fit, existing
                 behaviour) or a pair ``(lo, hi)`` of hard bounds on the
                 output, imposed inside the fit rather than applied to its
@@ -1161,6 +1188,19 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         held at their bound before the correction is computed again, so the
         output satisfies both the bounds and the conservation constraint
         whenever the target is reachable within the box.
+
+        A bound raises the mean of a sparse field: the negative lobes of the
+        fit around small positive features are held at 0, and their mass
+        stays (``cl`` at 50 hPa in ERA5: +29 %). ``conservative=True`` removes
+        it with the shape ``H^-1 1`` restricted to the free cells, which
+        distorts small isolated features. ``conservative="scale"`` instead
+        scales the bounded fit towards the bound it moved away from, per row:
+        ``h' = lo + s (h - lo)`` when the mean is too high, ``h' = hi - s (hi
+        - h)`` when it is too low, with ``s`` in [0, 1] chosen to meet the
+        target. The field stays in its box, the shape (and the large-scale
+        correlation) of the bounded fit is kept, and no solve is added. A row
+        whose needed bound is not finite, or whose target is out of reach
+        (``s`` outside [0, 1]), gets the correction of ``conservative=True``.
 
         The number of cells held at each bound is returned in
         ``ResampleResults.n_clipped_low`` and ``n_clipped_high``. A row of
@@ -1370,6 +1410,15 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
         cg_niters = torch.tensor(0, device=self.device)
         n_clipped_low = n_clipped_high = None
         convergence = PSFConvergenceMonitor(tol, solve_tol, max_iter, max_outer)
+        if conservative not in (False, True, "scale"):
+            raise ValueError(
+                f"conservative must be False, True or 'scale', got {conservative!r}."
+            )
+        if conservative == "scale" and clip is None:
+            raise ValueError(
+                "conservative='scale' scales the field towards a bound: it needs clip, "
+                "e.g. clip=(0.0, None); use conservative=True without bounds."
+            )
         if clip is not None and lam == 0 and self.K > self.N:
             # #182: without damping, the bounded fit of more cells than samples
             # has no unique solution; the active-set loop then stops at its
@@ -1512,9 +1561,14 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                     # cells the correction would take out of the box are held
                     # at the bound they cross and the correction is computed
                     # again, so the held set only grows: at most K rounds, in
-                    # practice a few.
+                    # practice a few. With conservative="scale", only the rows
+                    # that scaling cannot correct take this path.
                     base = hval[sel]
-                    for _ in range(self.K + 1):
+                    scaled = ok = None
+                    if conservative == "scale":
+                        scaled, ok = _scale_to_target(base, lo_sel, hi_sel, F_target, _lsum)
+                    held_lo0, held_hi0 = held_lo, held_hi
+                    for _ in range(0 if ok is not None and bool(ok.all()) else self.K + 1):
                         needs_correction = convergence.needs_constraint(_lsum(base), F_target, _magnitude(base))
                         free_f = (~(held_lo | held_hi)).to(self.dtype)
 
@@ -1537,7 +1591,15 @@ class PSFResampler(KNeighborsResampler, Generic[T_Array]):
                         held_lo = held_lo | below
                         held_hi = held_hi | above
                         base = torch.where(below, lo_sel, torch.where(above, hi_sel, base))
-                    hval[sel] = cand
+                    if ok is None:
+                        hval[sel] = cand
+                    elif bool(ok.all()):
+                        hval[sel] = scaled
+                    else:
+                        hval[sel] = torch.where(ok, scaled, cand)
+                        # the scaled rows keep the held cells of the bounded fit
+                        held_lo = torch.where(ok, held_lo0, held_lo)
+                        held_hi = torch.where(ok, held_hi0, held_hi)
 
                 convergence.constraint(_lsum(hval[sel]), F_target, _magnitude(hval[sel]), sel)
 
