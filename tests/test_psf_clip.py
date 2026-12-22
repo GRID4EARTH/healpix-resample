@@ -200,6 +200,94 @@ def test_conservative_with_clip_keeps_bounds_and_mean(op, step, clip):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# conservative="scale" (#185)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("clip", [(0.0, None), ("input", "input"), (0.0, 2.0)])
+def test_scale_keeps_bounds_mean_and_shape(op64, step, clip):
+    _, _, val = step
+    bounded = op64.resample(val, lam=0.1, clip=clip).cell_data
+    res = op64.resample(val, lam=0.1, clip=clip, conservative="scale")
+    h = res.cell_data
+    lo = val.min() if clip[0] == "input" else clip[0]
+    hi = val.max() if clip[1] == "input" else clip[1]
+    assert h.min() >= lo
+    if hi is not None:
+        assert h.max() <= hi
+    np.testing.assert_allclose(h.mean(), val.mean(), rtol=1e-6)
+    # an affine map of the bounded fit, fixed at the bound it moves away from
+    anchor = lo if bounded.mean() > val.mean() else hi
+    s = (h - anchor) / np.where(bounded != anchor, bounded - anchor, 1.0)
+    moved = np.abs(bounded - anchor) > 1e-6
+    assert 0.0 <= s[moved].min() and s[moved].max() <= 1.0
+    np.testing.assert_allclose(s[moved], s[moved][0], rtol=1e-6)
+    np.testing.assert_array_equal(res.n_clipped_low,
+                                  op64.resample(val, lam=0.1, clip=clip).n_clipped_low)
+
+
+def test_scale_lowers_the_mean_of_a_sparse_field(op64, step):
+    # positive spikes on zero: the bound at 0 raises the mean of the fit
+    lon, lat, _ = step
+    val = np.where((np.arange(lon.size) % 97) == 0, 1.0, 0.0)
+    bounded = op64.resample(val, lam=0.1, clip=(0.0, None)).cell_data
+    # the target of conservative=True (area-weighted input mean)
+    target = op64.resample(val, lam=0.1, clip=(0.0, None), conservative=True).cell_data.mean()
+    assert bounded.mean() > 1.2 * target
+    h = op64.resample(val, lam=0.1, clip=(0.0, None), conservative="scale").cell_data
+    np.testing.assert_allclose(h.mean(), target, rtol=1e-6)
+    np.testing.assert_allclose(h / h.max(), bounded / bounded.max(), atol=1e-9)
+
+
+def test_scale_falls_back_when_the_target_is_out_of_reach(op64, step):
+    # lower bound above the input mean: scaling towards it cannot reach the
+    # target, so the row gets the correction of conservative=True
+    _, _, val = step
+    clip = (0.6, None)
+    res = op64.resample(val, lam=0.1, clip=clip, conservative="scale")
+    ref = op64.resample(val, lam=0.1, clip=clip, conservative=True)
+    np.testing.assert_allclose(res.cell_data, ref.cell_data, rtol=1e-9, atol=1e-12)
+    np.testing.assert_array_equal(res.n_clipped_low, ref.n_clipped_low)
+
+
+def test_scale_to_target_rows():
+    from healpix_resample.psf import _scale_to_target
+
+    h = torch.tensor([[0.0, 1.0, 3.0], [0.0, 1.0, 3.0], [0.5, 0.5, 0.5], [0.2, 0.4, 0.6]],
+                     dtype=torch.float64)
+    lo = torch.tensor([[0.0], [-np.inf], [0.0], [0.0]], dtype=torch.float64)
+    hi = torch.tensor([[np.inf], [np.inf], [1.0], [1.0]], dtype=torch.float64)
+    target = torch.tensor([[2.0], [2.0], [2.4], [1.2]], dtype=torch.float64)
+    out, ok = _scale_to_target(h, lo, hi, target, lambda t: t.sum(dim=-1, keepdim=True))
+    assert ok.ravel().tolist() == [True, False, True, True]
+    np.testing.assert_allclose(out[0], [0.0, 0.5, 1.5])          # towards 0
+    np.testing.assert_array_equal(out[1], h[1])                  # no finite bound
+    np.testing.assert_allclose(out[2], [0.8, 0.8, 0.8])          # towards 1
+    np.testing.assert_allclose(out[3], h[3])                     # already met
+
+
+def test_scale_batch_rows_match_single_rows(op64, step):
+    _, _, val = step
+    clip = (None, 0.5)
+    vals = np.stack([val, 0.25 * val, np.full_like(val, np.nan)])
+    res = op64.resample(vals, lam=0.1, clip=(0.0, 1.0), conservative="scale")
+    assert np.isnan(res.cell_data[2]).all()
+    for i in (0, 1):
+        alone = op64.resample(vals[i], lam=0.1, clip=(0.0, 1.0), conservative="scale")
+        np.testing.assert_allclose(res.cell_data[i], alone.cell_data, rtol=1e-6, atol=1e-9)
+    # a row scaled and a row that falls back, in one batch
+    res = op64.resample(np.stack([val, val]), lam=0.1, clip=clip, conservative="scale")
+    alone = op64.resample(val, lam=0.1, clip=clip, conservative="scale")
+    np.testing.assert_allclose(res.cell_data[1], alone.cell_data, rtol=1e-6, atol=1e-9)
+
+
+@pytest.mark.parametrize("kw", [dict(conservative="scale"), dict(conservative="yes", clip=(0.0, None))])
+def test_scale_argument_checks(op, step, kw):
+    _, _, val = step
+    with pytest.raises(ValueError, match="conservative"):
+        op.resample(val, lam=0.1, **kw)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # NaN rows, empty operator, argument checks
 # ─────────────────────────────────────────────────────────────────────────────
 
