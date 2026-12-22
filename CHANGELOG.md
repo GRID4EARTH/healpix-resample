@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- PSF: `PSFConvergenceWarning` of a bounded fit (`clip`) run with `lam=0` now says
+  that the fit has no unique solution and that a small damping (`lam` of 1e-3 to
+  1e-2) makes it converge. Values are unchanged; no default changes. New tests
+  check the undamped bounded fit against f9f141b and 2026.12.1 (which agree), within
+  tolerances since it is not unique; on one machine it does not depend on the thread
+  count, the neighbour-search backend or the batching. The damped fit is pinned.
+  The difference reported in #182 came from a damping retry in the converter of
+  the earlier run, not from healpix-resample (#182).
+
 ## v2026.12.1 (2026-12-21)
 
 - Added opt-in `regional=True` Clough-Tocher construction with overlapping

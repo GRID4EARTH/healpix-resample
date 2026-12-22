@@ -81,6 +81,9 @@ class PSFConvergenceMonitor:
         self.max_iter = max_iter
         self.max_outer = max_outer
         self.entries = []
+        # appended to the warning when a bounded stage failed (#182): set by
+        # the caller for an undamped bounded fit
+        self.bounded_hint = None
 
     def add(self, info, stage, rows, active_rows=None):
         if "convergence" in info:
@@ -148,10 +151,14 @@ class PSFConvergenceMonitor:
                            f"residual={group['residual']:.6g}, limit={group['limit']:.6g}")
         if len(groups) > 12:
             details.append(f"{len(groups)-12} additional stage/reason groups")
+        hint = ""
+        if self.bounded_hint and any(stage.startswith("bounded") for stage, _ in groups):
+            hint = " " + self.bounded_hint
         warnings.warn(
             f"PSF convergence checks failed (requested_tol={self.requested_tol}, "
             f"effective_tol={self.effective_tol}, max_iter={self.max_iter}, "
             f"max_outer={self.max_outer}): " + "; ".join(details)
-            + ". Returned values are unchanged by diagnostics. Numerical convergence does not certify physical validity.",
+            + ". Returned values are unchanged by diagnostics. Numerical convergence does not certify physical validity."
+            + hint,
             PSFConvergenceWarning, stacklevel=5,
         )
